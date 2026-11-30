@@ -120,6 +120,7 @@ final class MenuBarController: NSObject {
         login.target = self
         login.state = LaunchAtLogin.isEnabled ? .on : .off
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Restart KramaIsland", action: #selector(restart), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit KramaIsland", action: #selector(quit), keyEquivalent: "q").target = self
         menu.delegate = self
         return menu
@@ -144,6 +145,7 @@ final class MenuBarController: NSObject {
         LaunchAtLogin.set(!LaunchAtLogin.isEnabled)
         sender.state = LaunchAtLogin.isEnabled ? .on : .off
     }
+    @objc private func restart() { QuickSystem.relaunch() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     // MARK: - Window Layout Submenu

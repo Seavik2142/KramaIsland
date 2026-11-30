@@ -130,6 +130,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let env = ProcessInfo.processInfo.environment
         let demo = env["KRAMAISLAND_DEMO"] == "1"
         if !demo, env["KRAMAISLAND_PREVIEW"] == nil {
+            // Iconic iOS-style cursive "hello" startup greeting on MacBook start / restart.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+                self?.state.triggerHelloIfNeeded()
+            }
             // After an update, grants that belong to the previous build are cleared so System
             // Settings stops showing switches that do nothing, and Accessibility is asked for again.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
@@ -162,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case "banner": self.state.demoBanner()
                 case "activity": self.state.demoActivity()
                 case "volume": self.state.volume.demoHUD()
+                case "hello": self.state.showHelloGreeting(force: true)
                 case "settings": SettingsWindowController.shared.show()
                 default: break
                 }

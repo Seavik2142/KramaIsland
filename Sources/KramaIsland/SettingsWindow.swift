@@ -221,25 +221,15 @@ struct SettingsView: View {
 
             Divider().padding(.horizontal, 12)
 
-            HStack {
-                Button {
-                    NSApp.terminate(nil)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "power")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("Quit KramaIsland")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                SidebarFooterButton(symbol: "arrow.clockwise", title: "Restart", helpText: "Restart KramaIsland") {
+                    QuickSystem.relaunch()
                 }
-                .buttonStyle(.plain)
-                Spacer()
+                SidebarFooterButton(symbol: "power", title: "Quit", helpText: "Quit KramaIsland") {
+                    NSApp.terminate(nil)
+                }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
             .padding(.vertical, 8)
         }
         .frame(width: 204)
@@ -319,16 +309,49 @@ struct SettingsView: View {
                 SettingToggleRow(
                     symbol: "arrow.up.forward.app.fill", tint: .blue,
                     title: "Launch at login",
-                    subtitle: "Start KramaIsland automatically when you sign in",
+                    subtitle: "Start KramaIsland automatically when your Mac starts or restarts",
                     isOn: Binding(get: { launchAtLogin }, set: { launchAtLogin = $0; LaunchAtLogin.set($0) })
                 )
                 SettingDivider()
                 SettingToggleRow(
                     symbol: "menubar.rectangle", tint: .indigo,
                     title: "Show menu bar icon",
-                    subtitle: "Quick access to Shade, Quiet Mode, and Settings",
+                    subtitle: "Quick access to Shade, AirDrop, Quiet Mode, and Settings",
                     isOn: $settings.showMenuBarIcon
                 )
+                SettingDivider()
+                SettingRow(
+                    symbol: "hand.wave.fill", tint: .cyan,
+                    title: "Startup \"hello\" greeting",
+                    subtitle: "Draws the animated iOS cursive \"hello\" inside the Dynamic Island on start & restart"
+                ) {
+                    HStack(spacing: 8) {
+                        Button("Preview") {
+                            IslandState.shared?.showHelloGreeting(force: true)
+                        }
+                        .controlSize(.small)
+                        .help("Watch the cursive \"hello\" greeting right under your notch")
+                        Toggle("", isOn: $settings.helloGreetingEnabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                }
+                if settings.helloGreetingEnabled {
+                    SettingDivider()
+                    SettingRow(
+                        symbol: "sparkles", tint: .purple,
+                        title: "Show \"hello\" when",
+                        subtitle: "Play every time KramaIsland starts or restarts, or only once per MacBook reboot"
+                    ) {
+                        Picker("", selection: $settings.helloGreetingMode) {
+                            Text("Every start & restart").tag("always")
+                            Text("Mac reboot only").tag("boot")
+                        }
+                        .labelsHidden()
+                        .frame(width: 172)
+                    }
+                }
             }
 
             SettingSection("Global Launcher Shortcut") {
@@ -1867,6 +1890,36 @@ struct SettingToggleRow: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
         }
+    }
+}
+
+private struct SidebarFooterButton: View {
+    let symbol: String
+    let title: String
+    let helpText: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(hovered ? .primary : .secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(
+                Color.primary.opacity(hovered ? 0.10 : 0.045),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(helpText)
     }
 }
 

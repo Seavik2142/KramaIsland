@@ -60,6 +60,9 @@ final class AppSettings: ObservableObject {
 
     // General
     @Pref("showMenuBarIcon", true) var showMenuBarIcon: Bool
+    @Pref("helloGreetingEnabled", true) var helloGreetingEnabled: Bool       // iOS-style cursive "hello" on start/restart
+    @Pref("helloGreetingMode", "always") var helloGreetingMode: String       // "always" (every start/restart) or "boot" (Mac reboot only)
+    @Pref("lastHelloBootTime", 0) var lastHelloBootTime: Int                 // kern.boottime when "hello" last played
     @Pref("hoverDelay", 0.03) var hoverDelay: Double
     @Pref("haptics", true) var haptics: Bool
     @Pref("sounds", false) var sounds: Bool
@@ -394,6 +397,9 @@ enum QuickSystem {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = ["-c", isBundle ? "sleep 0.7; exec /usr/bin/open -n \"$0\"" : "sleep 0.7; exec \"$0\"", target]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
         try? p.run()
         NSApp.terminate(nil)
     }

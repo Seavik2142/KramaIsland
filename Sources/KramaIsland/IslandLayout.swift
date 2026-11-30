@@ -1,10 +1,11 @@
 import CoreGraphics
 
 /// What the island is showing.
-/// Precedence: launcher > shade > banner > expanded (hover / drag) > volume > activity > compact > collapsed.
+/// Precedence: launcher > shade > banner > expanded (hover / drag) > hello > volume > activity > compact > collapsed.
 enum IslandMode: Equatable {
     case collapsed   // matches the physical notch (or compact idle pill on non-notch screens)
     case compact     // notch + sleek balanced ears (or full compact Dynamic Island pill on non-notch screens)
+    case hello       // iconic iOS/macOS cursive "hello" startup greeting on Mac start or restart
     case volume      // dedicated flagship interactive volume HUD (replaces native macOS volume OSD)
     case activity    // a short live-activity HUD: charger, download, AirPods, timer done…
     case banner      // a notification dropped in
@@ -74,6 +75,7 @@ struct IslandLayout: Equatable {
         switch mode {
         case .collapsed, .compact: return 6
         case .volume, .activity: return 8
+        case .hello: return 11
         default: return 10
         }
     }
@@ -81,6 +83,7 @@ struct IslandLayout: Equatable {
     var cornerRadius: CGFloat {
         switch mode {
         case .collapsed, .compact: return compactHeightOffset > 6 ? 15 : 11
+        case .hello: return 30
         case .volume: return 22
         case .activity: return 20
         default: return 28
@@ -105,6 +108,8 @@ struct IslandLayout: Equatable {
             } else {
                 return min(maxScreenBody, max(200, Self.nonNotchCompactWidth + compactWidthOffset))
             }
+        case .hello:
+            return min(maxScreenBody, max(w + 136, 336))
         case .volume:
             return min(targetOpen, max(w + 180, targetOpen * 0.88))
         case .activity:

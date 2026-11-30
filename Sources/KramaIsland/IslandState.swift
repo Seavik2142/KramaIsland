@@ -42,6 +42,9 @@ final class IslandState: ObservableObject {
     @Published private(set) var activity: LiveActivity? { didSet { refreshLayout() } }
     @Published private(set) var stickyActivity: LiveActivity? { didSet { refreshLayout() } }
     @Published private(set) var volumeHUDVisible = false { didSet { refreshLayout() } }
+    @Published private(set) var isHelloVisible = false { didSet { refreshLayout() } }
+    @Published private(set) var helloNonce = 0
+    @Published private(set) var helloStartedAt = Date()
     @Published private(set) var timerActive = false { didSet { refreshLayout() } }
     @Published private(set) var indicatorsOn = false { didSet { refreshLayout() } }
     /// Quiet Mode in effect: switched on by hand (optionally for an hour) or following a macOS
@@ -130,6 +133,8 @@ final class IslandState: ObservableObject {
             l.mode = isAlertOwner ? .banner : (ears ? .compact : .collapsed)
         } else if isExpanded || isDragTargeted {
             l.mode = isInteractiveOwner ? .expanded : (ears ? .compact : .collapsed)
+        } else if isHelloVisible {
+            l.mode = .hello
         } else if volumeHUDVisible {
             l.mode = isAlertOwner ? .volume : (ears ? .compact : .collapsed)
         } else if activity != nil {
@@ -164,6 +169,7 @@ final class IslandState: ObservableObject {
     private var testSampleIndex = 0
     private var hoverWork: DispatchWorkItem?
     private var hoverSuppressedUntil: CFTimeInterval = 0
+    private var helloTimer: DispatchWorkItem?
     private var quietExpiry: DispatchWorkItem?
     private var notificationProblem: IslandHint?
     private var accessibilityProblem: IslandHint?
@@ -440,6 +446,7 @@ final class IslandState: ObservableObject {
                : isShadeOpen ? .shade
                : banner != nil ? .banner
                : (isExpanded || isDragTargeted) ? .expanded
+               : isHelloVisible ? .hello
                : volumeHUDVisible ? .volume
                : activity != nil ? .activity
                : ears ? .compact
@@ -463,11 +470,62 @@ final class IslandState: ObservableObject {
                 if activeDisplayID != target { activeDisplayID = target }
                 isLauncherOpen = false
                 banner = nil
+                isHelloVisible = false
                 if !isShadeOpen { isShadeOpen = true }
             }
         } else if isShadeOpen {
             closeShade()
         }
+    }
+
+    // MARK: - Startup "hello" Greeting (iOS / macOS Style)
+
+    /// Plays the iconic cursive "hello" greeting automatically on app/Mac start & restart
+    /// (or once per physical Mac reboot via `kern.boottime` when set to "Mac reboot only").
+    func triggerHelloIfNeeded() {
+        guard settings.helloGreetingEnabled, !isQuiet else { return }
+        let bootTime = Int(ClipboardHistory.currentBootTime())
+        let shouldPlay: Bool
+        if settings.helloGreetingMode == "boot" {
+            shouldPlay = bootTime == 0 || abs(settings.lastHelloBootTime - bootTime) > 2
+        } else {
+            shouldPlay = true
+        }
+        guard shouldPlay else { return }
+        if bootTime > 0 { settings.lastHelloBootTime = bootTime }
+        showHelloGreeting(force: false)
+    }
+
+    /// Shows the cursive iOS-style "hello" animation synchronized across visible Dynamic Islands
+    /// and tucks cleanly back into the notch after the un-draw finishes.
+    func showHelloGreeting(on displayID: CGDirectDisplayID? = nil, force: Bool = true) {
+        if !force, isQuiet { return }
+        helloTimer?.cancel()
+        if let displayID {
+            activeDisplayID = resolvedTargetDisplay(preferred: displayID)
+        }
+        helloStartedAt = Date()
+        helloNonce += 1
+        withAnimation(Motion.spring) {
+            isShadeOpen = false
+            isLauncherOpen = false
+            isExpanded = false
+            banner = nil
+            isHelloVisible = true
+        }
+        Feedback.tap()
+        let work = DispatchWorkItem { [weak self] in
+            self?.dismissHello()
+        }
+        helloTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + HelloAnimationFrame.totalDuration, execute: work)
+    }
+
+    func dismissHello() {
+        helloTimer?.cancel()
+        helloTimer = nil
+        guard isHelloVisible else { return }
+        withAnimation(Motion.spring) { isHelloVisible = false }
     }
 
     private func updateHint(mediaProblem: String?) {
@@ -883,6 +941,9 @@ final class IslandState: ObservableObject {
             QuickAction(id: "volume.mute", title: "Toggle Mute Volume", symbol: "speaker.slash.fill", keywords: ["volume", "mute", "unmute", "sound", "audio"]) { [weak self] in self?.volume.toggleMute(showHUD: true) },
             QuickAction(id: "volume.up", title: "Volume Up", symbol: "speaker.wave.3.fill", keywords: ["volume", "louder", "up", "sound", "audio"]) { [weak self] in self?.volume.step(up: true) },
             QuickAction(id: "volume.down", title: "Volume Down", symbol: "speaker.wave.1.fill", keywords: ["volume", "quieter", "down", "sound", "audio"]) { [weak self] in self?.volume.step(up: false) },
+            QuickAction(id: "hello.show", title: "Show \"hello\" Greeting", symbol: "hand.wave.fill", keywords: ["hello", "welcome", "greeting", "ios", "startup", "boot"]) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.showHelloGreeting(force: true) }
+            },
             QuickAction(id: "updates.check", title: "Check for Updates", symbol: "arrow.down.circle.fill", keywords: ["update", "upgrade", "release", "version", "new"]) {
                 if let release = Updater.shared.newer {
                     UpdateAlertWindowController.shared.show(release: release, isPreview: false)
@@ -892,6 +953,7 @@ final class IslandState: ObservableObject {
                 }
             },
             QuickAction(id: "settings", title: "KramaIsland Settings", symbol: "gear", keywords: ["settings", "preferences", "options"]) { SettingsWindowController.shared.show() },
+            QuickAction(id: "relaunch", title: "Restart KramaIsland", symbol: "arrow.clockwise", keywords: ["restart", "relaunch", "reload", "reboot", "kramaisland"]) { QuickSystem.relaunch() },
         ]
     }
 
