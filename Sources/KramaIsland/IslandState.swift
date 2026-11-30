@@ -944,6 +944,15 @@ final class IslandState: ObservableObject {
             QuickAction(id: "hello.show", title: "Show \"hello\" Greeting", symbol: "hand.wave.fill", keywords: ["hello", "welcome", "greeting", "ios", "startup", "boot"]) { [weak self] in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.showHelloGreeting(force: true) }
             },
+            QuickAction(id: "mouse.sound.toggle", title: "Toggle Mouse Click Sounds", symbol: "computermouse.fill", keywords: ["mouse", "click", "sound", "audio", "left", "right", "tactile", "mute"]) {
+                let next = !AppSettings.shared.mouseSoundEnabled
+                AppSettings.shared.mouseSoundEnabled = next
+                MouseSoundController.shared.syncWithSettings()
+                if next { MouseSoundController.shared.preview(side: .left) }
+            },
+            QuickAction(id: "mouse.sound.settings", title: "Mouse Click Sound Settings", symbol: "slider.horizontal.3", keywords: ["mouse", "click", "sound", "settings", "tone", "volume", "tactile"]) {
+                SettingsWindowController.shared.show(tab: "mouseSound")
+            },
             QuickAction(id: "updates.check", title: "Check for Updates", symbol: "arrow.down.circle.fill", keywords: ["update", "upgrade", "release", "version", "new"]) {
                 if let release = Updater.shared.newer {
                     UpdateAlertWindowController.shared.show(release: release, isPreview: false)

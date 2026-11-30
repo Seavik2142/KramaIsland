@@ -113,6 +113,9 @@ final class MenuBarController: NSObject {
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quiet Mode", action: #selector(toggleQuiet), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quiet for 1 Hour", action: #selector(quietHour), keyEquivalent: "").target = self
+        let mouseSounds = menu.addItem(withTitle: "Mouse Click Sounds", action: #selector(toggleMouseSounds), keyEquivalent: "")
+        mouseSounds.target = self
+        mouseSounds.state = AppSettings.shared.mouseSoundEnabled ? .on : .off
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
         menu.addItem(withTitle: "Check for Updates…", action: #selector(updates), keyEquivalent: "").target = self
@@ -133,6 +136,13 @@ final class MenuBarController: NSObject {
     @objc private func settings() { openSettings?() }
     @objc private func toggleQuiet() { AppSettings.shared.setQuiet(!AppSettings.shared.quietManualOn) }
     @objc private func quietHour() { AppSettings.shared.setQuiet(true, for: 3600) }
+    @objc private func toggleMouseSounds(_ sender: NSMenuItem) {
+        let next = !AppSettings.shared.mouseSoundEnabled
+        AppSettings.shared.mouseSoundEnabled = next
+        sender.state = next ? .on : .off
+        MouseSoundController.shared.syncWithSettings()
+        if next { MouseSoundController.shared.preview(side: .left) }
+    }
     @objc private func updates() {
         if let release = Updater.shared.newer {
             UpdateAlertWindowController.shared.show(release: release, isPreview: false)
@@ -226,6 +236,9 @@ extension MenuBarController: NSMenuDelegate {
             item.title = s.quietManualOn && s.quietUntil > 0
                 ? "Quiet Mode (until \(Date(timeIntervalSince1970: s.quietUntil).formatted(date: .omitted, time: .shortened)))"
                 : "Quiet Mode"
+        }
+        for item in menu.items where item.action == #selector(toggleMouseSounds) {
+            item.state = s.mouseSoundEnabled ? .on : .off
         }
         for item in menu.items where item.action == #selector(launcherAction) {
             item.title = "Search Apps   \(AppSettings.shared.hotkeyDescription)"

@@ -98,6 +98,18 @@ final class AppSettings: ObservableObject {
     @Pref("volumeHUDEnabled", true) var volumeHUDEnabled: Bool
     @Pref("replaceSystemVolumeHUD", true) var replaceSystemVolumeHUD: Bool
     @Pref("volumeFeedbackSound", false) var volumeFeedbackSound: Bool
+    // Mouse Click Sounds
+    @Pref("mouseSoundEnabled", true) var mouseSoundEnabled: Bool
+    @Pref("mouseSoundPreset", "pebble") var mouseSoundPreset: String
+    @Pref("mouseLeftSoundEnabled", true) var mouseLeftSoundEnabled: Bool
+    @Pref("mouseRightSoundEnabled", true) var mouseRightSoundEnabled: Bool
+    @Pref("mouseLeftTone", "pebbleLeft") var mouseLeftTone: String
+    @Pref("mouseRightTone", "pebbleRight") var mouseRightTone: String
+    @Pref("mouseReleaseSoundEnabled", false) var mouseReleaseSoundEnabled: Bool
+    @Pref("mouseSoundVolume", 0.58) var mouseSoundVolume: Double
+    @Pref("mouseSoundPitch", 0.0) var mouseSoundPitch: Double
+    @Pref("mouseSoundNaturalize", true) var mouseSoundNaturalize: Bool
+    @Pref("mouseSoundMuteWhenQuiet", true) var mouseSoundMuteWhenQuiet: Bool
     @Pref("quickTogglesEnabled", true) var quickTogglesEnabled: Bool
     @Pref("windowSnapEnabled", true) var windowSnapEnabled: Bool
     @Pref("windowSnapShortcuts", true) var windowSnapShortcuts: Bool

@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hiddenApps: String
         let volumeHUDEnabled: Bool
         let replaceSystemVolumeHUD: Bool
+        let mouseSoundEnabled: Bool
+        let mouseReleaseSoundEnabled: Bool
 
         static var current: SettingsSnapshot {
             let s = AppSettings.shared
@@ -37,7 +39,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 hideInFullscreenMode: s.hideInFullscreenMode,
                 hiddenApps: s.hiddenApps,
                 volumeHUDEnabled: s.volumeHUDEnabled,
-                replaceSystemVolumeHUD: s.replaceSystemVolumeHUD
+                replaceSystemVolumeHUD: s.replaceSystemVolumeHUD,
+                mouseSoundEnabled: s.mouseSoundEnabled,
+                mouseReleaseSoundEnabled: s.mouseReleaseSoundEnabled
             )
         }
     }
@@ -50,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panels.show()
         state.start()
         AirDropManager.shared.warmUp()   // pre-warms AirDrop XPC off the critical path so first drop is instant
+        MouseSoundController.shared.syncWithSettings()   // zero-latency left/right click acoustic engine
         Updater.shared.startSchedule()   // launch + daily check against GitHub Releases (Settings ▸ Updates)
 
         // Menu bar icon
@@ -112,6 +117,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if prev?.volumeHUDEnabled != curr.volumeHUDEnabled
                 || prev?.replaceSystemVolumeHUD != curr.replaceSystemVolumeHUD {
                 VolumeController.shared.syncEventTap()
+            }
+            if prev?.mouseSoundEnabled != curr.mouseSoundEnabled
+                || prev?.mouseReleaseSoundEnabled != curr.mouseReleaseSoundEnabled {
+                MouseSoundController.shared.syncWithSettings()
             }
         }
 

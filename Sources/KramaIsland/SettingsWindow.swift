@@ -59,12 +59,13 @@ final class SettingsWindowController {
 // MARK: - Sidebar model
 
 private enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, modules, visibility, permissions, updates, about
+    case general, mouseSound, modules, visibility, permissions, updates, about
 
     var id: String { rawValue }
 
     var sidebarTitle: String {
         switch self {
+        case .mouseSound: return "Mouse Sound"
         case .permissions: return "Privacy"
         default: return title
         }
@@ -73,6 +74,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: return "General"
+        case .mouseSound: return "Mouse Click Sounds"
         case .modules: return "Modules"
         case .visibility: return "Visibility"
         case .permissions: return "Privacy & Permissions"
@@ -84,6 +86,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .general: return "Startup, global shortcut, interaction feel, and accent theme."
+        case .mouseSound: return "Studio-crafted acoustic feedback for left and right clicks with independent tone control."
         case .modules: return "Choose which live activities and shade cards appear in the island."
         case .visibility: return "Quiet Mode, auto-hide rules, and multi-display placement."
         case .permissions: return "Control on-device privacy protections, macOS permissions, and local data."
@@ -95,6 +98,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: return "gearshape.fill"
+        case .mouseSound: return "computermouse.fill"
         case .modules: return "square.grid.2x2.fill"
         case .visibility: return "eye.fill"
         case .permissions: return "lock.shield.fill"
@@ -106,6 +110,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var tint: Color {
         switch self {
         case .general: return Color(red: 0.45, green: 0.52, blue: 0.62)
+        case .mouseSound: return Color(red: 0.18, green: 0.66, blue: 0.88)
         case .modules: return Color(red: 0.38, green: 0.48, blue: 0.98)
         case .visibility: return Color(red: 0.68, green: 0.44, blue: 0.98)
         case .permissions: return Color(red: 0.22, green: 0.78, blue: 0.46)
@@ -285,6 +290,7 @@ struct SettingsView: View {
 
                 switch activePane {
                 case .general: generalPane
+                case .mouseSound: MouseSoundSettingsView()
                 case .modules: modulesPane
                 case .visibility: visibilityPane
                 case .permissions: permissionsPane
