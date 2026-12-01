@@ -759,9 +759,112 @@ struct SettingsView: View {
                 SettingToggleRow(
                     symbol: "battery.100percent.bolt", tint: .green,
                     title: "Battery & Charger",
-                    subtitle: "Plug/unplug HUD and low-battery warnings (20%, 10%, 5%)",
+                    subtitle: "Full charge alerts, low-battery warnings, and charger HUD with studio chimes",
                     isOn: $settings.batteryAlertsEnabled
                 )
+                if settings.batteryAlertsEnabled {
+                    SettingDivider()
+                    SettingRow(
+                        symbol: "checkmark.circle.fill", tint: .green,
+                        title: "Full battery alert",
+                        subtitle: "Alerts in the Dynamic Island with an ascending completion chime when charged"
+                    ) {
+                        HStack(spacing: 8) {
+                            Picker("", selection: $settings.batteryFullThreshold) {
+                                Text("100% (Full)").tag(100)
+                                Text("95%").tag(95)
+                                Text("90%").tag(90)
+                                Text("80% (Health)").tag(80)
+                            }
+                            .labelsHidden()
+                            .frame(width: 112)
+                            .disabled(!settings.batteryFullAlertEnabled)
+                            Button("Test") {
+                                IslandState.shared?.previewBatteryFullAlert()
+                            }
+                            .controlSize(.small)
+                            .onHover { MouseSoundController.shared.setPreviewHover($0) }
+                            .help("Preview the Battery Full alert & chime in the Dynamic Island")
+                            Toggle("", isOn: $settings.batteryFullAlertEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                        }
+                    }
+                    SettingDivider()
+                    SettingRow(
+                        symbol: "battery.25percent", tint: .orange,
+                        title: "Low battery alert",
+                        subtitle: "Alerts with a warm chime at your chosen level plus 10% & 5% critical warnings"
+                    ) {
+                        HStack(spacing: 8) {
+                            Picker("", selection: $settings.batteryLowThreshold) {
+                                Text("30%").tag(30)
+                                Text("25%").tag(25)
+                                Text("20%").tag(20)
+                                Text("15%").tag(15)
+                            }
+                            .labelsHidden()
+                            .frame(width: 78)
+                            .disabled(!settings.batteryLowAlertEnabled)
+                            Button("Test") {
+                                IslandState.shared?.previewBatteryLowAlert()
+                            }
+                            .controlSize(.small)
+                            .onHover { MouseSoundController.shared.setPreviewHover($0) }
+                            .help("Preview the Low Battery alert & chime in the Dynamic Island")
+                            Toggle("", isOn: $settings.batteryLowAlertEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                        }
+                    }
+                    SettingDivider()
+                    SettingRow(
+                        symbol: "bolt.fill", tint: .teal,
+                        title: "Charger connected chime",
+                        subtitle: "Plays a subtle rising fifth chime when plugging in MagSafe or USB-C power"
+                    ) {
+                        HStack(spacing: 8) {
+                            Button("Test") {
+                                IslandState.shared?.previewChargerAlert()
+                            }
+                            .controlSize(.small)
+                            .onHover { MouseSoundController.shared.setPreviewHover($0) }
+                            .help("Preview the Charger Connected alert & chime")
+                            Toggle("", isOn: $settings.batteryChargerChimeEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                        }
+                    }
+                    SettingDivider()
+                    SettingRow(
+                        symbol: "speaker.wave.2.fill", tint: .blue,
+                        title: "Battery alert chime volume",
+                        subtitle: "Controls loudness of full charge, low battery, and charger chimes"
+                    ) {
+                        HStack(spacing: 8) {
+                            Slider(value: $settings.batteryAlertVolume, in: 0.15...1.0, step: 0.05) { editing in
+                                if !editing, settings.batteryAlertSoundEnabled {
+                                    BatteryAlertSound.shared.play(.chargerConnected)
+                                }
+                            }
+                            .frame(width: 118)
+                            .disabled(!settings.batteryAlertSoundEnabled)
+                            .onHover { MouseSoundController.shared.setPreviewHover($0) }
+                            Text("\(Int((settings.batteryAlertVolume * 100).rounded()))%")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 36, alignment: .trailing)
+                            Toggle("", isOn: $settings.batteryAlertSoundEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                        }
+                    }
+                }
                 SettingDivider()
                 SettingToggleRow(
                     symbol: "airpodspro", tint: .cyan,
@@ -844,6 +947,7 @@ struct SettingsView: View {
         .onChange(of: settings.batteryAlertsEnabled) { _ in NotificationCenter.default.post(name: .notchModulesChanged, object: nil) }
         .onChange(of: settings.calendarEnabled) { _ in NotificationCenter.default.post(name: .notchModulesChanged, object: nil) }
         .onChange(of: settings.indicatorsEnabled) { _ in NotificationCenter.default.post(name: .notchModulesChanged, object: nil) }
+        .onDisappear { MouseSoundController.shared.clearPreviewHover() }
     }
 
     // MARK: - Visibility

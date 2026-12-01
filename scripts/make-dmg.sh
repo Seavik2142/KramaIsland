@@ -18,7 +18,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-1.5.3}"
+VERSION="${1:-1.5.4}"
 BUILD="$(date +%Y%m%d%H%M)"
 APP="dist/KramaIsland.app"
 ROOT="dist/dmg-root"

@@ -41,10 +41,10 @@ final class ActivityCenter: ObservableObject {
     /// Asked on the main queue for every activity; false drops it (Quiet Mode, see IslandState).
     var allows: ((LiveActivity) -> Bool)?
 
-    func show(_ activity: LiveActivity) {
+    func show(_ activity: LiveActivity, bypassQuiet: Bool = false) {
         DispatchQueue.main.async {
             guard !self.muted.contains(activity.id) else { return }
-            guard self.allows?(activity) ?? true else { return }
+            guard bypassQuiet || (self.allows?(activity) ?? true) else { return }
             if activity.duration == 0 {
                 self.stickies[activity.id] = activity
                 let first = !self.announced.contains(activity.id)
@@ -102,12 +102,16 @@ final class ActivityCenter: ObservableObject {
         }
     }
 
-    /// The user tapped the HUD: hide it and don't let the same activity re-post itself.
+    /// The user tapped the HUD: hide it. Only mute long-running sticky activities (`duration == 0`)
+    /// so dismissing a transient alert (battery, timer, charger) never silences future alerts.
     func dismissByUser() {
         DispatchQueue.main.async {
-            guard let id = self.current?.id else { return }
-            self.muted.insert(id)
-            if self.muted.count > 50 { self.muted.removeAll() }
+            guard let current = self.current else { return }
+            let id = current.id
+            if current.duration == 0 {
+                self.muted.insert(id)
+                if self.muted.count > 50 { self.muted.removeAll() }
+            }
             self.stickies[id] = nil
             self.dismissWork?.cancel()
             withAnimation(Motion.quick) {
@@ -155,7 +159,15 @@ struct ActivityHUD: View {
                     }
                 }
             } else if let p = activity.progress {
-                if activity.kind == .volume || activity.kind == .battery {
+                if activity.kind == .battery {
+                    HStack(spacing: 7) {
+                        Text("\(Int((p * 100).rounded()))%")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(activity.tint)
+                        TrackBar(fraction: p, tint: activity.tint, height: 6).frame(width: 62)
+                    }
+                } else if activity.kind == .volume {
                     TrackBar(fraction: p, tint: activity.tint, height: 6).frame(width: 72)
                 } else {
                     ActivityRing(progress: p, tint: activity.tint, size: 24)
