@@ -7,25 +7,40 @@ import IOBluetooth
 import IOKit.ps
 import SwiftUI
 
-// MARK: - Battery (charger plugged in / unplugged, low battery)
+// MARK: - Battery (charger plugged in / unplugged, full charge & low battery alerts)
 
 final class BatteryWatcher {
-    var onEvent: ((LiveActivity) -> Void)?
+    var onEvent: ((LiveActivity, BatteryChimeKind?) -> Void)?
     var onChange: ((Battery.Info) -> Void)?
     private var source: CFRunLoopSource?
     private var last: Battery.Info?
-    private var warned: Set<Int> = []
+    private var warnedLow: Set<Int> = []
+    private var notifiedFull = false
     private static weak var instance: BatteryWatcher?
 
     func start() {
         Self.instance = self
         let current = Battery.read()
         last = current
+        let fullTarget = clampedFullThreshold()
+        // If already plugged in at/above target when the app opens, don't fire a duplicate chime immediately.
+        notifiedFull = current.onAC && (current.percent >= fullTarget || current.isCharged)
         onChange?(current)
         let callback: IOPowerSourceCallbackType = { _ in BatteryWatcher.instance?.changed() }
         if let src = IOPSNotificationCreateRunLoopSource(callback, nil)?.takeRetainedValue() {
             CFRunLoopAddSource(CFRunLoopGetMain(), src, .defaultMode)
             source = src
+        }
+        // If launched on battery while already critically low (<= 10%), alert cleanly once after settle.
+        if !current.onAC, current.percent <= 10, AppSettings.shared.batteryLowAlertEnabled {
+            let level = current.percent <= 5 ? 5 : 10
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+                guard let self else { return }
+                let fresh = Battery.read()
+                guard !fresh.onAC, fresh.percent <= level, !self.warnedLow.contains(level) else { return }
+                self.warnedLow.insert(level)
+                self.emitLowBattery(info: fresh, level: level)
+            }
         }
     }
 
@@ -34,31 +49,148 @@ final class BatteryWatcher {
         source = nil
     }
 
+    private func clampedFullThreshold() -> Int {
+        min(max(AppSettings.shared.batteryFullThreshold, 75), 100)
+    }
+
+    private func clampedLowThreshold() -> Int {
+        min(max(AppSettings.shared.batteryLowThreshold, 10), 35)
+    }
+
     private func changed() {
         let now = Battery.read()
         onChange?(now)
         defer { last = now }
         guard let was = last else { return }
+
+        let s = AppSettings.shared
+        let fullTarget = clampedFullThreshold()
+        let lowTarget = clampedLowThreshold()
+
+        // 1. Power adapter connected or disconnected
         if was.onAC != now.onAC {
-            onEvent?(LiveActivity(
-                id: "battery.power", kind: .battery,
-                symbol: now.onAC ? "bolt.fill" : "battery.75percent",
-                title: now.onAC ? (now.percent >= 100 ? "Charged" : "Charging") : "On Battery",
-                subtitle: "\(now.percent)%", progress: Double(now.percent) / 100,
-                tint: now.onAC ? UI.success : .white, duration: 3.5))
+            if now.onAC {
+                warnedLow.removeAll()
+                let alreadyFull = now.percent >= fullTarget || (fullTarget >= 100 && now.isCharged)
+                if alreadyFull {
+                    notifiedFull = true
+                    if s.batteryFullAlertEnabled {
+                        emitFullBattery(info: now, target: fullTarget)
+                    } else {
+                        emitPowerChange(info: now, target: fullTarget)
+                    }
+                } else {
+                    notifiedFull = false
+                    emitPowerChange(info: now, target: fullTarget)
+                }
+            } else {
+                notifiedFull = false
+                emitPowerChange(info: now, target: fullTarget)
+            }
         }
+
+        // 2. Charging reached Full / Charge Target (fires once per charge cycle; resets on unplug or >=3% drop)
+        if now.onAC {
+            let reachedTarget = now.percent >= fullTarget || (fullTarget >= 100 && now.isCharged)
+            let crossedIntoTarget = (was.percent < fullTarget && now.percent >= fullTarget)
+                || (fullTarget >= 100 && !was.isCharged && now.isCharged)
+                || (fullTarget >= 100 && was.charging && !now.charging && now.percent >= 100)
+
+            if reachedTarget && !notifiedFull && (crossedIntoTarget || !was.onAC) {
+                notifiedFull = true
+                if s.batteryFullAlertEnabled {
+                    emitFullBattery(info: now, target: fullTarget)
+                }
+            } else if now.percent <= fullTarget - 3 {
+                notifiedFull = false
+            }
+        }
+
+        // 3. Discharging low & critical battery alerts
         if !now.onAC {
-            for level in [20, 10, 5] where now.percent <= level && was.percent > level && !warned.contains(level) {
-                warned.insert(level)
-                onEvent?(LiveActivity(
-                    id: "battery.low", kind: .battery, symbol: "battery.25percent",
-                    title: "Low Battery", subtitle: "\(now.percent)% remaining",
-                    progress: Double(now.percent) / 100, tint: UI.danger, duration: 7))
-                Feedback.alert()
+            if now.percent >= lowTarget + 3 {
+                warnedLow.removeAll()
+            }
+            if s.batteryLowAlertEnabled {
+                let levels = Array(Set([lowTarget, 10, 5].filter { $0 <= lowTarget })).sorted(by: >)
+                for level in levels where now.percent <= level && was.percent > level && !warnedLow.contains(level) {
+                    warnedLow.insert(level)
+                    emitLowBattery(info: now, level: level)
+                    break
+                }
             }
         } else {
-            warned.removeAll()
+            warnedLow.removeAll()
         }
+    }
+
+    private func emitPowerChange(info: Battery.Info, target: Int) {
+        let s = AppSettings.shared
+        let subtitle: String
+        if info.onAC {
+            if let mins = info.timeToFullMinutes {
+                subtitle = "\(info.percent)% · \(Battery.formatMinutes(mins)) to full"
+            } else {
+                subtitle = "\(info.percent)%"
+            }
+        } else {
+            if let mins = info.timeToEmptyMinutes {
+                subtitle = "\(info.percent)% · \(Battery.formatMinutes(mins)) left"
+            } else {
+                subtitle = "\(info.percent)%"
+            }
+        }
+        let isFull = info.onAC && (info.percent >= target || info.isCharged)
+        let activity = LiveActivity(
+            id: "battery.power",
+            kind: .battery,
+            symbol: info.onAC ? "bolt.fill" : "battery.75percent",
+            title: info.onAC ? (isFull ? "Fully Charged" : "Charging") : "On Battery",
+            subtitle: subtitle,
+            progress: Double(info.percent) / 100.0,
+            tint: info.onAC ? UI.success : .white,
+            duration: info.onAC ? 4.0 : 3.5
+        )
+        let chime: BatteryChimeKind? = (info.onAC && s.batteryChargerChimeEnabled) ? .chargerConnected : nil
+        onEvent?(activity, chime)
+    }
+
+    private func emitFullBattery(info: Battery.Info, target: Int) {
+        let title = target >= 100 ? "Battery Full" : "Charge Target Reached"
+        let subtitle = target >= 100
+            ? "100% charged — ready to unplug charger"
+            : "\(info.percent)% reached (\(target)% limit) — ready to unplug"
+        let activity = LiveActivity(
+            id: "battery.full",
+            kind: .battery,
+            symbol: "battery.100percent.bolt",
+            title: title,
+            subtitle: subtitle,
+            progress: Double(min(info.percent, 100)) / 100.0,
+            tint: UI.success,
+            duration: 8.5
+        )
+        onEvent?(activity, .batteryFull)
+    }
+
+    private func emitLowBattery(info: Battery.Info, level: Int) {
+        let critical = level <= 10
+        let title = critical ? "Critical Battery" : "Low Battery"
+        let timeSuffix = info.timeToEmptyMinutes.map { " · \(Battery.formatMinutes($0)) left" } ?? ""
+        let subtitle = critical
+            ? "Connect charger now\(timeSuffix)"
+            : "Plug in your MacBook charger\(timeSuffix)"
+        let activity = LiveActivity(
+            id: "battery.low.\(level)",
+            kind: .battery,
+            symbol: critical ? "battery.0percent" : "battery.25percent",
+            title: title,
+            subtitle: subtitle,
+            progress: Double(max(info.percent, 1)) / 100.0,
+            tint: critical ? UI.danger : UI.warning,
+            duration: critical ? 10.0 : 8.0
+        )
+        onEvent?(activity, critical ? .batteryCritical : .batteryLow)
     }
 }
 

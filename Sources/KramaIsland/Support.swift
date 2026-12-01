@@ -95,6 +95,13 @@ final class AppSettings: ObservableObject {
     @Pref("indicatorsEnabled", true) var indicatorsEnabled: Bool           // mic / camera / focus
     @Pref("bluetoothEnabled", true) var bluetoothEnabled: Bool
     @Pref("batteryAlertsEnabled", true) var batteryAlertsEnabled: Bool
+    @Pref("batteryFullAlertEnabled", true) var batteryFullAlertEnabled: Bool
+    @Pref("batteryFullThreshold", 100) var batteryFullThreshold: Int
+    @Pref("batteryLowAlertEnabled", true) var batteryLowAlertEnabled: Bool
+    @Pref("batteryLowThreshold", 20) var batteryLowThreshold: Int
+    @Pref("batteryChargerChimeEnabled", true) var batteryChargerChimeEnabled: Bool
+    @Pref("batteryAlertSoundEnabled", true) var batteryAlertSoundEnabled: Bool
+    @Pref("batteryAlertVolume", 0.78) var batteryAlertVolume: Double
     @Pref("volumeHUDEnabled", true) var volumeHUDEnabled: Bool
     @Pref("replaceSystemVolumeHUD", true) var replaceSystemVolumeHUD: Bool
     @Pref("volumeFeedbackSound", false) var volumeFeedbackSound: Bool

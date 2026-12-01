@@ -272,7 +272,9 @@ final class IslandState: ObservableObject {
         refreshQuiet()
 
         battery.onChange = { [weak self] in self?.status.updateBattery($0) }
-        battery.onEvent = { [weak self] in self?.show($0, when: \.batteryAlertsEnabled) }
+        battery.onEvent = { [weak self] activity, chime in
+            self?.presentBatteryEvent(activity, chime: chime)
+        }
         bluetooth.onEvent = { [weak self] in self?.show($0, when: \.bluetoothEnabled) }
         downloads.onEvent = { [weak self] in self?.show($0, when: \.downloadsEnabled) }
         custom.onEvent = { [weak self] in self?.activities.show($0) }
@@ -296,6 +298,70 @@ final class IslandState: ObservableObject {
             UserDefaults.standard.removeObject(forKey: "dismissedHints")
             self.updateHint(mediaProblem: self.mediaController.problem)
         }
+    }
+
+    private func presentBatteryEvent(_ activity: LiveActivity, chime: BatteryChimeKind?) {
+        guard settings.batteryAlertsEnabled else { return }
+        guard allowsWhileQuiet(activity) else { return }
+        activities.show(activity)
+        if settings.haptics {
+            let pattern: NSHapticFeedbackManager.FeedbackPattern = activity.id.hasPrefix("battery.low") ? .levelChange : .alignment
+            NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
+        }
+        if let chime {
+            BatteryAlertSound.shared.play(chime)
+        }
+    }
+
+    func previewBatteryFullAlert() {
+        let target = min(max(settings.batteryFullThreshold, 75), 100)
+        let activity = LiveActivity(
+            id: "battery.full",
+            kind: .battery,
+            symbol: "battery.100percent.bolt",
+            title: target >= 100 ? "Battery Full" : "Charge Target Reached",
+            subtitle: target >= 100
+                ? "100% charged — ready to unplug charger"
+                : "\(target)% reached — ready to unplug charger",
+            progress: Double(target) / 100.0,
+            tint: UI.success,
+            duration: 6.5
+        )
+        activities.show(activity, bypassQuiet: true)
+        BatteryAlertSound.shared.play(.batteryFull, ignoreMuteSetting: true)
+    }
+
+    func previewBatteryLowAlert() {
+        let level = min(max(settings.batteryLowThreshold, 10), 35)
+        let critical = level <= 10
+        let activity = LiveActivity(
+            id: "battery.low.preview",
+            kind: .battery,
+            symbol: critical ? "battery.0percent" : "battery.25percent",
+            title: critical ? "Critical Battery" : "Low Battery",
+            subtitle: critical ? "Connect charger now · 18m left" : "Plug in your MacBook charger · 42m left",
+            progress: Double(level) / 100.0,
+            tint: critical ? UI.danger : UI.warning,
+            duration: 6.5
+        )
+        activities.show(activity, bypassQuiet: true)
+        BatteryAlertSound.shared.play(critical ? .batteryCritical : .batteryLow, ignoreMuteSetting: true)
+    }
+
+    func previewChargerAlert() {
+        let info = Battery.read()
+        let activity = LiveActivity(
+            id: "battery.power",
+            kind: .battery,
+            symbol: "bolt.fill",
+            title: "Charging",
+            subtitle: "\(info.percent)% · Power connected",
+            progress: Double(info.percent) / 100.0,
+            tint: UI.success,
+            duration: 4.5
+        )
+        activities.show(activity, bypassQuiet: true)
+        BatteryAlertSound.shared.play(.chargerConnected, ignoreMuteSetting: true)
     }
 
     private func show(_ activity: LiveActivity, when key: KeyPath<AppSettings, Bool>) {
@@ -378,7 +444,7 @@ final class IslandState: ObservableObject {
         guard isQuiet else { return true }
         switch activity.kind {
         case .timer: return settings.quietAllowTimer
-        case .battery: return settings.quietAllowLowBattery && activity.id == "battery.low"
+        case .battery: return settings.quietAllowLowBattery && activity.id.hasPrefix("battery.low")
         case .custom: return settings.quietAllowCustom
         default: return false
         }
@@ -952,6 +1018,12 @@ final class IslandState: ObservableObject {
             },
             QuickAction(id: "mouse.sound.settings", title: "Mouse Click Sound Settings", symbol: "slider.horizontal.3", keywords: ["mouse", "click", "sound", "settings", "tone", "volume", "tactile"]) {
                 SettingsWindowController.shared.show(tab: "mouseSound")
+            },
+            QuickAction(id: "battery.test.full", title: "Test Battery Full Alert", symbol: "battery.100percent.bolt", keywords: ["battery", "full", "charge", "charged", "alert", "sound", "chime", "test"]) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.previewBatteryFullAlert() }
+            },
+            QuickAction(id: "battery.test.low", title: "Test Low Battery Alert", symbol: "battery.25percent", keywords: ["battery", "low", "alert", "sound", "chime", "power", "test"]) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.previewBatteryLowAlert() }
             },
             QuickAction(id: "updates.check", title: "Check for Updates", symbol: "arrow.down.circle.fill", keywords: ["update", "upgrade", "release", "version", "new"]) {
                 if let release = Updater.shared.newer {
