@@ -22,7 +22,7 @@ static const char kramaisland_info_plist[] =
 "  <key>NSAppleEventsUsageDescription</key><string>KramaIsland controls Music, Spotify, VLC and your browser to show and drive Now Playing, and System Events for volume and dark mode.</string>\n"
 "  <key>NSCalendarsUsageDescription</key><string>KramaIsland shows your next calendar event in the island.</string>\n"
 "  <key>NSCalendarsFullAccessUsageDescription</key><string>KramaIsland shows your next calendar event and its meeting link in the island.</string>\n"
-"  <key>NSCameraUsageDescription</key><string>KramaIsland can show a quick camera mirror before a meeting.</string>\n"
+"  <key>NSCameraUsageDescription</key><string>KramaIsland uses the camera on-device for Face Scan verification, Away Auto-Lock presence checks, and the quick Camera Mirror before calls.</string>\n"
 "  <key>NSMicrophoneUsageDescription</key><string>KramaIsland shows when the microphone is in use.</string>\n"
 "  <key>NSBluetoothAlwaysUsageDescription</key><string>KramaIsland shows when AirPods and other Bluetooth devices connect.</string>\n"
 "</dict></plist>\n";

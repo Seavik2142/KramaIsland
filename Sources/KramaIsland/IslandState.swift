@@ -45,6 +45,7 @@ final class IslandState: ObservableObject {
     @Published private(set) var isHelloVisible = false { didSet { refreshLayout() } }
     @Published private(set) var helloNonce = 0
     @Published private(set) var helloStartedAt = Date()
+    @Published private(set) var isFaceScanVisible = false { didSet { refreshLayout() } }
     @Published private(set) var timerActive = false { didSet { refreshLayout() } }
     @Published private(set) var indicatorsOn = false { didSet { refreshLayout() } }
     /// Quiet Mode in effect: switched on by hand (optionally for an hour) or following a macOS
@@ -129,6 +130,8 @@ final class IslandState: ObservableObject {
             l.mode = isInteractiveOwner ? .launcher : (ears ? .compact : .collapsed)
         } else if isShadeOpen {
             l.mode = isInteractiveOwner ? .shade : (ears ? .compact : .collapsed)
+        } else if isFaceScanVisible {
+            l.mode = .faceScan
         } else if banner != nil {
             l.mode = isAlertOwner ? .banner : (ears ? .compact : .collapsed)
         } else if isExpanded || isDragTargeted {
@@ -159,6 +162,8 @@ final class IslandState: ObservableObject {
     let launcher = LauncherEngine()
     let caffeine = Caffeine.shared
     let windowManager = WindowManager.shared
+    let faceScan = FaceScanEngine.shared
+    private var reopenShadeAfterFaceScan = false
     private let battery = BatteryWatcher()
     private let bluetooth = BluetoothWatcher()
     private let downloads = DownloadsWatcher()
@@ -274,6 +279,27 @@ final class IslandState: ObservableObject {
         battery.onChange = { [weak self] in self?.status.updateBattery($0) }
         battery.onEvent = { [weak self] activity, chime in
             self?.presentBatteryEvent(activity, chime: chime)
+        }
+        faceScan.onScanStateChanged = { [weak self] active in
+            guard let self else { return }
+            withAnimation(Motion.spring) {
+                if active {
+                    self.isShadeOpen = false
+                    self.isLauncherOpen = false
+                    self.isExpanded = false
+                    self.isHelloVisible = false
+                    self.banner = nil
+                }
+                self.isFaceScanVisible = active
+            }
+            if !active, self.reopenShadeAfterFaceScan {
+                self.reopenShadeAfterFaceScan = false
+                if self.faceScan.isPrivacyUnlocked {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+                        self?.openShade()
+                    }
+                }
+            }
         }
         bluetooth.onEvent = { [weak self] in self?.show($0, when: \.bluetoothEnabled) }
         downloads.onEvent = { [weak self] in self?.show($0, when: \.downloadsEnabled) }
@@ -510,6 +536,7 @@ final class IslandState: ObservableObject {
             && !(isQuiet && settings.quietHidesEars)
         l.mode = isLauncherOpen ? .launcher
                : isShadeOpen ? .shade
+               : isFaceScanVisible ? .faceScan
                : banner != nil ? .banner
                : (isExpanded || isDragTargeted) ? .expanded
                : isHelloVisible ? .hello
@@ -592,6 +619,11 @@ final class IslandState: ObservableObject {
         helloTimer = nil
         guard isHelloVisible else { return }
         withAnimation(Motion.spring) { isHelloVisible = false }
+    }
+
+    func triggerFaceScan(reason: FaceScanReason = .manual) {
+        reopenShadeAfterFaceScan = (reason == .unlockPrivacy && isShadeOpen)
+        faceScan.startScan(reason: reason)
     }
 
     private func updateHint(mediaProblem: String?) {
@@ -1024,6 +1056,15 @@ final class IslandState: ObservableObject {
             },
             QuickAction(id: "battery.test.low", title: "Test Low Battery Alert", symbol: "battery.25percent", keywords: ["battery", "low", "alert", "sound", "chime", "power", "test"]) { [weak self] in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.previewBatteryLowAlert() }
+            },
+            QuickAction(id: "facescan.run", title: "Run Face Scan", symbol: "faceid", keywords: ["face", "scan", "faceid", "unlock", "verify", "camera", "biometric", "security"]) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.triggerFaceScan(reason: .manual) }
+            },
+            QuickAction(id: "facescan.shield", title: "Activate MacBook Privacy Shield", symbol: "lock.shield.fill", keywords: ["privacy", "shield", "lock", "face", "touchid", "security", "hide", "screen"]) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { FaceScanEngine.shared.activatePrivacyShield() }
+            },
+            QuickAction(id: "facescan.settings", title: "Face Scan Security Settings", symbol: "gearshape.fill", keywords: ["face", "scan", "faceid", "enroll", "privacy", "away", "lock", "settings", "security"]) {
+                SettingsWindowController.shared.show(tab: "faceScan")
             },
             QuickAction(id: "updates.check", title: "Check for Updates", symbol: "arrow.down.circle.fill", keywords: ["update", "upgrade", "release", "version", "new"]) {
                 if let release = Updater.shared.newer {

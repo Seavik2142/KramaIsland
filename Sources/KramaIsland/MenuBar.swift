@@ -105,6 +105,8 @@ final class MenuBarController: NSObject {
         menu.addItem(withTitle: "Open Shade", action: #selector(shade), keyEquivalent: "").target = self
         let launcher = menu.addItem(withTitle: "Search Apps", action: #selector(launcherAction), keyEquivalent: "")
         launcher.target = self
+        menu.addItem(withTitle: "Face Scan", action: #selector(runFaceScan), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Activate Privacy Shield", action: #selector(activatePrivacyShield), keyEquivalent: "").target = self
         let layoutItem = menu.addItem(withTitle: "Window Layout", action: nil, keyEquivalent: "")
         layoutItem.submenu = buildWindowMenu()
         menu.addItem(.separator())
@@ -131,6 +133,8 @@ final class MenuBarController: NSObject {
 
     @objc private func shade() { openShade?() }
     @objc private func launcherAction() { openLauncher?() }
+    @objc private func runFaceScan() { IslandState.shared?.triggerFaceScan(reason: .manual) }
+    @objc private func activatePrivacyShield() { FaceScanEngine.shared.activatePrivacyShield() }
     @objc private func airDropFiles() { AirDropManager.shared.pickAndSendFiles() }
     @objc private func openAirDrop() { AirDropManager.shared.openAirDropWindow() }
     @objc private func settings() { openSettings?() }

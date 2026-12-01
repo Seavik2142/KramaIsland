@@ -11,6 +11,7 @@ struct ShadeContent: View {
     @ObservedObject var shelf: ShelfStore
     @ObservedObject var clipboard: ClipboardHistory
     @ObservedObject var calendar: CalendarModule
+    @ObservedObject var faceScan: FaceScanEngine
     @State private var now = Date()
     @State private var copied: String?
     @State private var resizeHovering = false
@@ -22,6 +23,11 @@ struct ShadeContent: View {
         self.shelf = state.shelf
         self.clipboard = state.clipboard
         self.calendar = state.calendar
+        self.faceScan = state.faceScan
+    }
+
+    private var isPrivateLocked: Bool {
+        settings.faceScanEnabled && settings.faceScanPrivacyLock && !faceScan.isPrivacyUnlocked
     }
 
     var body: some View {
@@ -59,11 +65,15 @@ struct ShadeContent: View {
                     if settings.airDropEnabled || settings.shelfEnabled {
                         ShelfStrip(shelf: shelf) { state.closeShade() }
                     }
-                    if settings.clipboardEnabled { clipboardSection }
-                    if state.hasNotifications {
-                        NotificationHubSection(state: state)
-                    } else if state.media == nil, !state.showMirror {
-                        empty
+                    if isPrivateLocked {
+                        facePrivacyGateCard
+                    } else {
+                        if settings.clipboardEnabled { clipboardSection }
+                        if state.hasNotifications {
+                            NotificationHubSection(state: state)
+                        } else if state.media == nil, !state.showMirror {
+                            empty
+                        }
                     }
                 }
                 .padding(.bottom, 2)
@@ -78,6 +88,43 @@ struct ShadeContent: View {
         .foregroundStyle(.white)
         .overlay(alignment: .bottomTrailing) { resizeGrip }
         .onReceive(clock) { now = $0 }
+    }
+
+    private var facePrivacyGateCard: some View {
+        HStack(spacing: 11) {
+            Image(systemName: "faceid")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(UI.success)
+                .frame(width: 34, height: 34)
+                .background(UI.success.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Private Content Locked")
+                    .font(UI.title(12))
+                Text("Clipboard & notifications hidden until Face Scan verifies")
+                    .font(UI.body(10.5))
+                    .foregroundStyle(UI.secondaryText)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 6)
+            HStack(spacing: 6) {
+                if settings.faceScanTouchIDFallback {
+                    IconButton(symbol: "touchid", size: 26, help: "Unlock with Touch ID") {
+                        faceScan.authenticateWithTouchID(reason: "Unlock KramaIsland Shade Privacy")
+                    }
+                }
+                PillButton(title: "Scan Face", symbol: "faceid", prominent: true, small: true,
+                           help: "Verify your face to unlock Clipboard & Notifications") {
+                    state.triggerFaceScan(reason: .unlockPrivacy)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .background(UI.cardFill, in: RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
+                .strokeBorder(UI.success.opacity(0.26), lineWidth: 1)
+        )
     }
 
     /// Subtle bottom-right drag grip for direct horizontal & vertical resizing of the Dynamic Island.
