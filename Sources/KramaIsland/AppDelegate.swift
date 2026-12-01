@@ -26,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let replaceSystemVolumeHUD: Bool
         let mouseSoundEnabled: Bool
         let mouseReleaseSoundEnabled: Bool
+        let faceScanEnabled: Bool
+        let faceScanAwayAutoLock: Bool
 
         static var current: SettingsSnapshot {
             let s = AppSettings.shared
@@ -41,7 +43,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 volumeHUDEnabled: s.volumeHUDEnabled,
                 replaceSystemVolumeHUD: s.replaceSystemVolumeHUD,
                 mouseSoundEnabled: s.mouseSoundEnabled,
-                mouseReleaseSoundEnabled: s.mouseReleaseSoundEnabled
+                mouseReleaseSoundEnabled: s.mouseReleaseSoundEnabled,
+                faceScanEnabled: s.faceScanEnabled,
+                faceScanAwayAutoLock: s.faceScanAwayAutoLock
             )
         }
     }
@@ -55,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.start()
         AirDropManager.shared.warmUp()   // pre-warms AirDrop XPC off the critical path so first drop is instant
         MouseSoundController.shared.syncWithSettings()   // zero-latency left/right click acoustic engine
+        FaceScanEngine.shared.startObservers()           // wake/unlock Face Scan + optional Away Auto-Lock
         Updater.shared.startSchedule()   // launch + daily check against GitHub Releases (Settings ▸ Updates)
 
         // Menu bar icon
@@ -122,6 +127,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 || prev?.mouseReleaseSoundEnabled != curr.mouseReleaseSoundEnabled {
                 MouseSoundController.shared.syncWithSettings()
             }
+            if prev?.faceScanEnabled != curr.faceScanEnabled
+                || prev?.faceScanAwayAutoLock != curr.faceScanAwayAutoLock {
+                FaceScanEngine.shared.syncAwayGuard()
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -176,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case "activity": self.state.demoActivity()
                 case "volume": self.state.volume.demoHUD()
                 case "hello": self.state.showHelloGreeting(force: true)
+                case "facescan": self.state.triggerFaceScan(reason: .manual)
                 case "settings": SettingsWindowController.shared.show()
                 default: break
                 }

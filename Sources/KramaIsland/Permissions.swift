@@ -64,7 +64,7 @@ enum Permission: String, CaseIterable, Identifiable {
         case .accessibility: return "Global ⌥ Space hotkey, replaces native macOS volume & notification banners, window snapping, and browser media keys."
         case .fullDiskAccess: return "Reads Notification Center's local database to mirror alerts on-device."
         case .calendar: return "Displays your next upcoming meeting and one-click Join link."
-        case .camera: return "Powers the quick on-demand Camera Mirror check inside the shade."
+        case .camera: return "Powers on-device Face Scan verification, Away Auto-Lock, and Camera Mirror."
         case .bluetooth: return "Detects AirPods and Bluetooth devices connecting with battery levels."
         }
     }

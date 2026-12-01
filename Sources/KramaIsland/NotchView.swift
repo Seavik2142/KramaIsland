@@ -83,6 +83,7 @@ struct NotchView: View {
             switch layout.mode {
             case .banner, .volume: break    // interactive HUD / banner handles its own taps & buttons
             case .hello: state.dismissHello()
+            case .faceScan: state.faceScan.cancelScan()
             case .activity:
                 if state.activity?.kind == .update {
                     ActivityCenter.shared.dismiss(id: "update")
@@ -148,6 +149,13 @@ struct NotchView: View {
                 HelloGreetingView(startedAt: state.helloStartedAt, nonce: state.helloNonce)
             }
             .islandBranch(.hello)
+
+        case .faceScan:
+            VStack(spacing: 0) {
+                notchClearance(g)
+                FaceScanView(engine: state.faceScan)
+            }
+            .islandBranch(.faceScan)
 
         case .volume:
             VStack(spacing: 0) {
