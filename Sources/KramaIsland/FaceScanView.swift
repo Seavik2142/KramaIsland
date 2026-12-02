@@ -16,8 +16,6 @@ struct FaceScanView: View {
             let phaseElapsed = max(0, now.timeIntervalSince(engine.phaseStartedAt))
 
             VStack(spacing: 8) {
-                securityEyebrow
-
                 Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, size in
                     drawBiometricScanner(
                         in: &context,
@@ -31,7 +29,7 @@ struct FaceScanView: View {
                         livenessPassed: engine.livenessPassed
                     )
                 }
-                .frame(width: 108, height: 108)
+                .frame(width: 102, height: 102)
 
                 statusFooter
 
@@ -42,43 +40,22 @@ struct FaceScanView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "touchid")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("Use Touch ID")
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            Text("Touch ID")
+                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         }
                         .foregroundStyle(.white.opacity(0.92))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.14), in: Capsule())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4.5)
+                        .background(Color.white.opacity(0.13), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
                     }
                     .buttonStyle(.plain)
                     .transition(.opacity)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
+            .padding(.horizontal, 22)
+            .padding(.top, 12)
             .padding(.bottom, 15)
-        }
-    }
-
-    private var securityEyebrow: some View {
-        let dotColor: Color = {
-            switch engine.phase {
-            case .verified:       return Color(red: 0.22, green: 0.85, blue: 0.42)
-            case .notRecognized:  return Color(red: 1.0, green: 0.30, blue: 0.27)
-            case .multipleFaces, .permissionNeeded: return .orange
-            case .scanning:       return engine.faceDetectedInFrame ? Color(red: 0.36, green: 0.88, blue: 1.0) : .white.opacity(0.5)
-            default:              return .white.opacity(0.4)
-            }
-        }()
-
-        return HStack(spacing: 5) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 5, height: 5)
-            Text("MACBOOK SECURITY")
-                .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                .tracking(1.1)
-                .foregroundStyle(Color.white.opacity(0.48))
         }
     }
 
@@ -86,38 +63,25 @@ struct FaceScanView: View {
     private var statusFooter: some View {
         switch engine.phase {
         case .scanning(let text):
-            VStack(spacing: 2) {
-                Text(text)
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(engine.faceDetectedInFrame ? Color(red: 0.44, green: 0.90, blue: 1.0) : Color.white.opacity(0.76))
-                    .lineLimit(1)
-                if engine.isEnrolled {
-                    Text(engine.livenessPassed ? "Liveness confirmed · Matching" : "On-Device Vision · Keychain")
-                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(0.38))
-                        .lineLimit(1)
-                }
-            }
+            Text(text)
+                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                .foregroundStyle(engine.faceDetectedInFrame ? Color(red: 0.42, green: 0.88, blue: 1.0) : Color.white.opacity(0.72))
+                .lineLimit(1)
 
         case .verified(let detail, let confidence):
-            VStack(spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(detail)
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color(red: 0.24, green: 0.86, blue: 0.42))
-                    if let pct = confidence {
-                        Text("\(pct)%")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(Color(red: 0.24, green: 0.86, blue: 0.42))
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
-                            .background(Color(red: 0.24, green: 0.86, blue: 0.42).opacity(0.16), in: Capsule())
-                    }
+            HStack(spacing: 6) {
+                Text(detail)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color(red: 0.22, green: 0.85, blue: 0.42))
+                if let pct = confidence {
+                    Text("\(pct)%")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(red: 0.22, green: 0.85, blue: 0.42).opacity(0.92))
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(Color(red: 0.22, green: 0.85, blue: 0.42).opacity(0.14), in: Capsule())
                 }
-                Text("Biometric identity confirmed")
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(0.40))
             }
 
         case .notRecognized(let detail, let lockingMac):
@@ -126,23 +90,20 @@ struct FaceScanView: View {
                     .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(Color(red: 1.0, green: 0.34, blue: 0.30))
                     .lineLimit(1)
-                Text(lockingMac ? "Protecting MacBook now…" : "Biometric mismatch")
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(0.42))
+                if lockingMac {
+                    Text("Locking MacBook…")
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(0.45))
+                }
             }
 
         case .multipleFaces(let count):
-            VStack(spacing: 2) {
-                Text("\(count) Faces Detected")
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.orange)
-                Text("Privacy guard active")
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(0.45))
-            }
+            Text("\(count) Faces Detected")
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.orange)
 
         case .noFace:
-            Text("No Face Detected")
+            Text("Face Not Found")
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .foregroundStyle(Color.white.opacity(0.55))
 
@@ -154,8 +115,8 @@ struct FaceScanView: View {
                 Text("Allow Camera…")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.black)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4.5)
                     .background(Color.orange, in: Capsule())
             }
             .buttonStyle(.plain)
@@ -477,82 +438,125 @@ private struct PrivacyShieldOverlayView: View {
     @State private var now = Date()
     private let clock = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
 
+    private let emerald = Color(red: 0.20, green: 0.84, blue: 0.40)
+    private let sky = Color(red: 0.36, green: 0.86, blue: 1.0)
+
     var body: some View {
         ZStack {
             ShieldBackdrop()
-            Color.black.opacity(0.62)
+            RadialGradient(
+                colors: [Color.black.opacity(0.44), Color.black.opacity(0.76)],
+                center: .center,
+                startRadius: 120,
+                endRadius: 900
+            )
 
             if showControls {
-                VStack(spacing: 16) {
-                    VStack(spacing: 3) {
+                VStack(spacing: 0) {
+                    // Upper third: authentic macOS Lock Screen clock composition
+                    VStack(spacing: 4) {
+                        Text(now, format: .dateTime.weekday(.wide).month(.wide).day())
+                            .font(.system(size: 18, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.72))
                         Text(now, format: .dateTime.hour().minute())
-                            .font(.system(size: 62, weight: .semibold, design: .rounded))
+                            .font(.system(size: 86, weight: .semibold, design: .rounded))
+                            .tracking(-1.8)
                             .monospacedDigit()
                             .foregroundStyle(.white.opacity(0.95))
-                        Text(now, format: .dateTime.weekday(.wide).month(.wide).day())
-                            .font(.system(size: 16, weight: .medium, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.58))
+                            .shadow(color: .black.opacity(0.28), radius: 18, y: 6)
                     }
-                    .padding(.bottom, 12)
+                    .padding(.top, 96)
 
-                    HStack(spacing: 8) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color(red: 0.24, green: 0.86, blue: 0.42))
-                        Text("MacBook Privacy Shield Active")
-                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.92))
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color.white.opacity(0.08), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+                    Spacer()
 
-                    HStack(spacing: 10) {
-                        Button {
-                            engine.startScan(reason: .unlockShield)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "faceid")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                Text("Scan Face")
-                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    // Lower third: calm owner emblem, live status, and unified translucent control bar
+                    VStack(spacing: 14) {
+                        let (iconSymbol, iconTint, statusLabel): (String, Color, String) = {
+                            switch engine.phase {
+                            case .scanning(let t):
+                                return ("faceid", sky, t)
+                            case .verified(let detail, _):
+                                return ("checkmark", emerald, "\(detail) · Unlocking")
+                            case .notRecognized(let detail, _):
+                                return ("xmark", Color(red: 1.0, green: 0.34, blue: 0.30), detail)
+                            case .multipleFaces(let count):
+                                return ("person.2.fill", .orange, "\(count) Faces Detected")
+                            default:
+                                return ("faceid", .white.opacity(0.86), "Look at camera or press any key to unlock")
                             }
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(.white, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
+                        }()
 
-                        Button {
-                            engine.authenticateWithTouchID(reason: "Unlock MacBook Privacy Shield")
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "touchid")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                Text("Unlock with Touch ID")
-                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        ZStack {
+                            Circle()
+                                .fill(Color.white.opacity(0.10))
+                                .frame(width: 48, height: 48)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(iconTint.opacity(0.35), lineWidth: 1)
+                                )
+                            Image(systemName: iconSymbol)
+                                .font(.system(size: 20, weight: .light))
+                                .foregroundStyle(iconTint)
+                        }
+
+                        VStack(spacing: 3) {
+                            Text(engine.ownerDisplayName)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.94))
+                            Text(statusLabel)
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(.white.opacity(0.56))
+                        }
+
+                        HStack(spacing: 2) {
+                            shieldBarButton(title: "Scan Face", symbol: "faceid", emphasized: true) {
+                                engine.startScan(reason: .unlockShield)
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.14), in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75))
+                            shieldBarDivider
+                            shieldBarButton(title: "Touch ID", symbol: "touchid", emphasized: false) {
+                                engine.authenticateWithTouchID(reason: "Unlock MacBook Privacy Shield")
+                            }
+                            shieldBarDivider
+                            shieldBarButton(title: "Lock Mac", symbol: "lock.fill", emphasized: false) {
+                                engine.dismissPrivacyShield()
+                                QuickSystem.lockScreen()
+                            }
                         }
-                        .buttonStyle(.plain)
+                        .padding(4)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+                        .padding(.top, 4)
                     }
-                    .padding(.top, 4)
-
-                    Text("On-Device Apple Vision + Touch ID · Zero Cloud")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.38))
-                        .padding(.top, 8)
+                    .padding(.bottom, 64)
                 }
             }
         }
         .ignoresSafeArea()
         .onReceive(clock) { now = $0 }
+    }
+
+    private var shieldBarDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.14))
+            .frame(width: 0.75, height: 16)
+            .padding(.horizontal, 2)
+    }
+
+    private func shieldBarButton(title: String, symbol: String, emphasized: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(emphasized ? Color.black : Color.white.opacity(0.88))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(emphasized ? Color.white.opacity(0.94) : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 

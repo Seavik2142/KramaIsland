@@ -1,10 +1,10 @@
 import AppKit
 import AVFoundation
 import CoreGraphics
-import CoreImage
 import Foundation
 import LocalAuthentication
 import Security
+import VideoToolbox
 import Vision
 
 // MARK: - MacBook Face Security Models
@@ -408,7 +408,23 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     @Published private(set) var isEnrolling = false
     @Published private(set) var enrollProgress: Double = 0
     @Published private(set) var enrollStatusText = ""
+    @Published private(set) var enrollFaceLocked = false
+    @Published private(set) var enrollCenterCaptured = false
+    @Published private(set) var enrollFaceBox: CGRect? = nil      // normalized [0..1] in mirrored 1:1 preview
+    @Published private(set) var enrollHeadVector: CGPoint = .zero // live smoothed (-1...1, -1...1) head direction
+    @Published private(set) var enrollCompletedSectors: [Bool] = Array(repeating: false, count: 8)
+    @Published private(set) var enrollActiveSector: Int? = nil
+    @Published private(set) var enrollSuggestedSector: Int? = nil
+    @Published private(set) var cameraPermissionDenied = false
+    @Published private(set) var activeCameraName = ""
     @Published private(set) var enrollPreviewSession: AVCaptureSession?
+
+    var ownerDisplayName: String {
+        let full = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !full.isEmpty { return full }
+        let user = NSUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+        return user.isEmpty ? "MacBook Owner" : user
+    }
 
     // Privacy & Security state
     @Published private(set) var isPrivacyUnlocked = false
@@ -423,49 +439,116 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         case scan(reason: FaceScanReason)
         case enroll
         case presenceCheck
+        case shieldWatch
     }
 
-    private let captureQueue = DispatchQueue(label: "com.kramaisland.facescan.capture", qos: .userInitiated)
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let captureQueue = DispatchQueue(label: "com.kramaisland.facescan.capture", qos: .userInteractive)
+    private let biometricQueue = DispatchQueue(label: "com.kramaisland.facescan.biometric", qos: .userInitiated)
+    private let sessionLock = NSLock()
+    private var sessionGeneration: UInt64 = 0
+    private var enrollRunID: UInt64 = 0
     private var session: AVCaptureSession?
     private var captureMode: CaptureMode = .none
     private var activeReason: FaceScanReason = .manual
     private var lastFrameAnalyzedAt: CFTimeInterval = 0
 
-    // Scan / enrollment accumulators (accessed on captureQueue)
+    private func bumpSessionGeneration() -> UInt64 {
+        sessionLock.lock()
+        sessionGeneration &+= 1
+        let g = sessionGeneration
+        sessionLock.unlock()
+        return g
+    }
+
+    private func currentSessionGeneration() -> UInt64 {
+        sessionLock.lock()
+        let g = sessionGeneration
+        sessionLock.unlock()
+        return g
+    }
+
+    private func bumpEnrollRunID() -> UInt64 {
+        sessionLock.lock()
+        enrollRunID &+= 1
+        let id = enrollRunID
+        sessionLock.unlock()
+        return id
+    }
+
+    private func currentEnrollRunID() -> UInt64 {
+        sessionLock.lock()
+        let id = enrollRunID
+        sessionLock.unlock()
+        return id
+    }
+
+    // Biometric profile & encoding accumulators (accessed on biometricQueue)
     private var enrolledProfile: StoredFaceProfile?
     private var enrollCaptures: [VNFeaturePrintObservation] = []
     private var enrollGeometries: [[Float]] = []
-    private var lastEnrollSampleAt: CFTimeInterval = 0
+    private var enrollRevision: Int = 1
+    private var enrollFinalizing = false
+
+    // Live 30fps head-pose enrollment state (accessed on captureQueue)
+    private var enrollSectorsDone: [Bool] = Array(repeating: false, count: 8)
+    private var enrollCenterDone = false
+    private var enrollCenterFrames = 0
+    private var enrollBaselineYaw: Double = 0
+    private var enrollBaselinePitch: Double = 0
+    private var enrollBaselineMidY: CGFloat = 0.5
+    private var enrollSmoothedX: CGFloat = 0
+    private var enrollSmoothedY: CGFloat = 0
+    private var lastSectorCaptureAt: CFTimeInterval = 0
+    private var activeEnrollRunID: UInt64 = 0
+
+    // Live scan state (accessed on captureQueue / biometricQueue)
+    private var scanVerifyInFlight = false
     private var mismatchCount = 0
     private var matchStreak = 0
     private var liveSampleBoxes: [CGRect] = []
-    private var liveEyeRatios: [CGFloat] = []
     private var liveYaws: [Double] = []
-    private var liveQualitySamples: [Float] = []
+    private var livePitches: [Double] = []
     private var activeTimeoutWork: DispatchWorkItem?
     private var touchIDRevealWork: DispatchWorkItem?
     private var dismissWork: DispatchWorkItem?
 
-    // Wake / unlock & Away Guard timers
+    // Wake / sleep / unlock, Shield Auto-Return & Away Guard timers
+    private var willSleepObserver: NSObjectProtocol?
+    private var screensSleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private var screensWakeObserver: NSObjectProtocol?
     private var unlockObserver: NSObjectProtocol?
     private var lockObserver: NSObjectProtocol?
     private var lastAutoScanAt: CFTimeInterval = 0
+    private var lastSleepWakeAt: CFTimeInterval = 0
     private var awayPollTimer: Timer?
+    private var awayLastPresenceAt: CFTimeInterval?
     private var awayMissingSince: CFTimeInterval?
+    private var awayLastProbeAt: CFTimeInterval = 0
+    private var awayProbeInFlight = false
+    private var isScreenLocked = false
     private var awayCountdownTimer: Timer?
-    private var awayInputMonitor: Any?
+    private var awayGlobalMonitor: Any?
+    private var awayLocalMonitor: Any?
+    private var shieldWatchTimer: Timer?
+    private var shieldGlobalInputMonitor: Any?
+    private var shieldLocalInputMonitor: Any?
+    private var shieldActivatedAt: CFTimeInterval = 0
+    private var lastShieldScanEndedAt: CFTimeInterval = 0
+    private var shieldLastProbeAt: CFTimeInterval = 0
+    private var shieldProbeInFlight = false
 
-    private static let enrollTargetSamples = 7
-    private static let enrollPrompts = [
-        "Look straight at your MacBook camera",
-        "Tilt your head slightly left",
-        "Tilt your head slightly right",
-        "Look slightly up toward the notch",
-        "Look naturally forward",
-        "Relax and hold steady",
-        "Final biometric verification print",
+    private static let enrollSectorCount = 8
+    /// Sector directions clockwise starting from top (0 = Up, 2 = Right, 4 = Down, 6 = Left).
+    private static let enrollSectorHints = [
+        "Tilt your head slightly up",
+        "Look slightly up-right",
+        "Turn your head slightly right",
+        "Look slightly down-right",
+        "Nod your head slightly down",
+        "Look slightly down-left",
+        "Turn your head slightly left",
+        "Look slightly up-left",
     ]
     private static let auditDefaultsKey = "faceScanAuditLogJSON"
 
@@ -481,16 +564,44 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         loadProfile()
     }
 
-    // MARK: - Lifecycle & System Wake/Unlock Hooks
+    // MARK: - Lifecycle & System Sleep/Wake/Unlock Hooks
 
     func startObservers() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        if willSleepObserver == nil {
+            willSleepObserver = wsCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleSystemSleep()
+            }
+        }
+        if screensSleepObserver == nil {
+            screensSleepObserver = wsCenter.addObserver(
+                forName: NSWorkspace.screensDidSleepNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleSystemSleep()
+            }
+        }
         if wakeObserver == nil {
-            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            wakeObserver = wsCenter.addObserver(
                 forName: NSWorkspace.didWakeNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.handleSystemWakeOrUnlock(delay: 1.1)
+                self?.handleSystemWake(delay: 0.90)
+            }
+        }
+        if screensWakeObserver == nil {
+            screensWakeObserver = wsCenter.addObserver(
+                forName: NSWorkspace.screensDidWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleSystemWake(delay: 0.60)
             }
         }
         if unlockObserver == nil {
@@ -499,7 +610,10 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.handleSystemWakeOrUnlock(delay: 0.42)
+                self?.isScreenLocked = false
+                self?.awayLastPresenceAt = CACurrentMediaTime()
+                self?.awayMissingSince = nil
+                self?.handleSystemUnlockScan(delay: 0.42)
             }
         }
         if lockObserver == nil {
@@ -519,48 +633,114 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         awayPollTimer = nil
         cancelAwayCountdown()
         awayMissingSince = nil
+        awayLastPresenceAt = CACurrentMediaTime()
+        awayLastProbeAt = 0
+        awayProbeInFlight = false
 
         let s = AppSettings.shared
         guard s.faceScanEnabled, s.faceScanAwayAutoLock else { return }
-        awayPollTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.evaluateAwayGuardTick()
         }
+        RunLoop.main.add(timer, forMode: .common)
+        awayPollTimer = timer
     }
 
     private func handleScreenLocked() {
+        isScreenLocked = true
         cancelScan(immediate: true)
         cancelAwayCountdown()
+        // If macOS's native Lock Screen took over, dismiss KramaIsland's overlay so the user
+        // is never double-locked after unlocking macOS with Touch ID / password.
+        if isShieldActive {
+            dismissPrivacyShield()
+        }
         awayMissingSince = nil
+        awayLastPresenceAt = nil
+        awayProbeInFlight = false
         if AppSettings.shared.faceScanPrivacyLock {
             isPrivacyUnlocked = false
         }
     }
 
-    private func handleSystemWakeOrUnlock(delay: TimeInterval) {
+    private func handleSystemSleep() {
+        let s = AppSettings.shared
+        cancelScan(immediate: true)
+        if isEnrolling { cancelEnrollment() }
+        cancelAwayCountdown()
+        stopShieldAutoReturnWatchers()
+        guard s.faceScanEnabled, s.faceScanShieldOnSleep, !isScreenLocked else { return }
+        // Raise the full-screen frosted Privacy Shield right before sleep (camera stays off while asleep).
+        if !isShieldActive {
+            activatePrivacyShield(autoScan: false, enableAutoReturn: false)
+        }
+    }
+
+    private func handleSystemWake(delay: TimeInterval) {
+        let s = AppSettings.shared
+        guard s.faceScanEnabled else { return }
+        let now = CACurrentMediaTime()
+        guard (now - lastSleepWakeAt) > 2.2 else { return }
+        lastSleepWakeAt = now
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let s = AppSettings.shared
+            guard s.faceScanEnabled, !self.isScreenLocked else { return }
+
+            if self.isShieldActive || s.faceScanShieldOnSleep {
+                if !self.isShieldActive {
+                    self.activatePrivacyShield(autoScan: true, enableAutoReturn: true)
+                } else {
+                    self.shieldActivatedAt = CACurrentMediaTime()
+                    self.startShieldAutoReturnWatchers()
+                    self.startScan(reason: .unlockShield)
+                }
+            } else if s.faceScanOnWake {
+                self.handleSystemUnlockScan(delay: 0.05)
+            }
+        }
+    }
+
+    private func handleSystemUnlockScan(delay: TimeInterval) {
         let s = AppSettings.shared
         guard s.faceScanEnabled, s.faceScanOnWake else { return }
         if IslandState.shared?.isQuiet == true, !s.faceScanLockOnIntruder { return }
         let now = CACurrentMediaTime()
-        guard (now - lastAutoScanAt) > 4.5 else { return }
+        guard (now - lastAutoScanAt) > 3.5 else { return }
         lastAutoScanAt = now
 
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
-            guard AppSettings.shared.faceScanEnabled, AppSettings.shared.faceScanOnWake else { return }
-            self.startScan(reason: .wakeUnlock)
+            guard AppSettings.shared.faceScanEnabled, AppSettings.shared.faceScanOnWake, !self.isScreenLocked else { return }
+            if self.isShieldActive {
+                self.startScan(reason: .unlockShield)
+            } else {
+                self.startScan(reason: .wakeUnlock)
+            }
         }
     }
 
     // MARK: - Public Scan, Privacy Shield & Touch ID API
 
-    func activatePrivacyShield() {
+    func activatePrivacyShield(autoScan: Bool = true, enableAutoReturn: Bool = true) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isPrivacyUnlocked = false
             self.isShieldActive = true
+            self.shieldActivatedAt = CACurrentMediaTime()
+            self.lastShieldScanEndedAt = 0
             FacePrivacyShieldController.shared.show(engine: self)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
-                self?.startScan(reason: .unlockShield)
+            if enableAutoReturn {
+                self.startShieldAutoReturnWatchers()
+            } else {
+                self.stopShieldAutoReturnWatchers()
+            }
+            if autoScan {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                    guard let self, self.isShieldActive, !self.isScreenLocked else { return }
+                    self.startScan(reason: .unlockShield)
+                }
             }
         }
     }
@@ -568,8 +748,94 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     func dismissPrivacyShield() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.stopShieldAutoReturnWatchers()
             self.isShieldActive = false
+            self.awayLastPresenceAt = CACurrentMediaTime()
+            self.awayMissingSince = nil
             FacePrivacyShieldController.shared.hide()
+        }
+    }
+
+    /// Watches for either user input (key/click) or hands-free face return while Privacy Shield is active,
+    /// seamlessly launching Face Scan so returning to your MacBook unlocks automatically without a password.
+    private func startShieldAutoReturnWatchers() {
+        stopShieldAutoReturnWatchers()
+        shieldLastProbeAt = CACurrentMediaTime()
+        shieldProbeInFlight = false
+
+        let wakeOnInput: () -> Void = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.isShieldActive, !self.isScreenLocked, self.phase == .idle else { return }
+                guard (CACurrentMediaTime() - self.shieldActivatedAt) > 1.0 else { return }
+                self.startScan(reason: .unlockShield)
+            }
+        }
+        shieldGlobalInputMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { _ in
+            wakeOnInput()
+        }
+        shieldLocalInputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+            wakeOnInput()
+            return event
+        }
+
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+            self?.evaluateShieldReturnTick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        shieldWatchTimer = timer
+    }
+
+    private func stopShieldAutoReturnWatchers() {
+        shieldWatchTimer?.invalidate()
+        shieldWatchTimer = nil
+        if let m = shieldGlobalInputMonitor { NSEvent.removeMonitor(m); shieldGlobalInputMonitor = nil }
+        if let m = shieldLocalInputMonitor { NSEvent.removeMonitor(m); shieldLocalInputMonitor = nil }
+        shieldProbeInFlight = false
+    }
+
+    private func evaluateShieldReturnTick() {
+        guard isShieldActive, !isScreenLocked, phase == .idle, !isEnrolling, !shieldProbeInFlight else { return }
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+
+        let now = CACurrentMediaTime()
+        // Short grace period after activation or after a previous scan ended so we don't spam loops.
+        guard (now - shieldActivatedAt) >= 2.2 else { return }
+        if lastShieldScanEndedAt > 0, (now - lastShieldScanEndedAt) < 2.6 { return }
+
+        // Poll every 3 s for the first 5 min so walking back unlocks instantly, then ease to 8 s to save battery.
+        let elapsedShielded = now - shieldActivatedAt
+        let interval: TimeInterval = elapsedShielded < 300.0 ? 3.0 : 8.0
+        guard (now - shieldLastProbeAt) >= interval else { return }
+
+        shieldLastProbeAt = now
+        shieldProbeInFlight = true
+        let gen = bumpSessionGeneration()
+        captureQueue.async { [weak self] in
+            guard let self, self.currentSessionGeneration() == gen else {
+                DispatchQueue.main.async { self?.shieldProbeInFlight = false }
+                return
+            }
+            if case .none = self.captureMode {} else {
+                DispatchQueue.main.async { self.shieldProbeInFlight = false }
+                return
+            }
+            self.lastFrameAnalyzedAt = 0
+            let (ok, _) = self.startSessionOnCaptureQueue(mode: .shieldWatch, attachPreview: false)
+            guard ok else {
+                self.captureMode = .none
+                DispatchQueue.main.async { self.shieldProbeInFlight = false }
+                return
+            }
+            self.captureQueue.asyncAfter(deadline: .now() + 0.95) { [weak self] in
+                guard let self, self.currentSessionGeneration() == gen else {
+                    DispatchQueue.main.async { self?.shieldProbeInFlight = false }
+                    return
+                }
+                if case .shieldWatch = self.captureMode {
+                    self.stopSessionOnCaptureQueue()
+                    DispatchQueue.main.async { self.shieldProbeInFlight = false }
+                }
+            }
         }
     }
 
@@ -640,24 +906,29 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     }
 
     func cancelScan(immediate: Bool = false) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.activeTimeoutWork?.cancel()
-            self.activeTimeoutWork = nil
-            self.touchIDRevealWork?.cancel()
-            self.touchIDRevealWork = nil
-            self.dismissWork?.cancel()
-            self.dismissWork = nil
-            self.stopCameraCapture()
-            if self.phase != .idle {
-                self.phase = .idle
-                self.faceOffset = .zero
-                self.faceDetectedInFrame = false
-                self.scanProgress = 0
-                self.livenessPassed = false
-                self.showTouchIDFallback = false
-                self.onScanStateChanged?(false)
-            }
+        if Thread.isMainThread {
+            cancelScanOnMain()
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.cancelScanOnMain() }
+        }
+    }
+
+    private func cancelScanOnMain() {
+        activeTimeoutWork?.cancel()
+        activeTimeoutWork = nil
+        touchIDRevealWork?.cancel()
+        touchIDRevealWork = nil
+        dismissWork?.cancel()
+        dismissWork = nil
+        stopCameraCapture()
+        if phase != .idle {
+            phase = .idle
+            faceOffset = .zero
+            faceDetectedInFrame = false
+            scanProgress = 0
+            livenessPassed = false
+            showTouchIDFallback = false
+            onScanStateChanged?(false)
         }
     }
 
@@ -667,40 +938,60 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     }
 
     func startEnrollment() {
-        DispatchQueue.main.async { [weak self] in
+        let runOnMain = { [weak self] in
             guard let self else { return }
-            self.cancelScan(immediate: true)
+            self.cancelScanOnMain()
+            self.cameraPermissionDenied = false
             let auth = AVCaptureDevice.authorizationStatus(for: .video)
             switch auth {
             case .authorized:
                 self.beginCameraEnrollment()
             case .notDetermined:
+                self.enrollStatusText = "Waiting for Camera permission…"
                 AVCaptureDevice.requestAccess(for: .video) { granted in
                     DispatchQueue.main.async {
-                        if granted { self.beginCameraEnrollment() }
-                        else { self.enrollStatusText = "Allow Camera in System Settings ▸ Privacy & Security." }
+                        if granted {
+                            self.cameraPermissionDenied = false
+                            self.beginCameraEnrollment()
+                        } else {
+                            self.cameraPermissionDenied = true
+                            self.enrollStatusText = "Camera access was denied. Click Open Camera Settings to allow KramaIsland."
+                        }
                     }
                 }
             default:
-                self.enrollStatusText = "Camera access is off — allow KramaIsland in System Settings ▸ Camera."
+                self.cameraPermissionDenied = true
+                self.enrollStatusText = "Camera access is off for KramaIsland. Allow Camera in System Settings, then try again."
             }
         }
+        if Thread.isMainThread { runOnMain() } else { DispatchQueue.main.async(execute: runOnMain) }
     }
 
     func cancelEnrollment() {
-        DispatchQueue.main.async { [weak self] in
+        let runOnMain = { [weak self] in
             guard let self else { return }
             self.activeTimeoutWork?.cancel()
+            self.activeTimeoutWork = nil
+            _ = self.bumpEnrollRunID()
             self.stopCameraCapture()
             self.isEnrolling = false
+            self.enrollFaceLocked = false
+            self.enrollCenterCaptured = false
+            self.enrollFaceBox = nil
+            self.enrollHeadVector = .zero
+            self.enrollCompletedSectors = Array(repeating: false, count: Self.enrollSectorCount)
+            self.enrollActiveSector = nil
+            self.enrollSuggestedSector = nil
             self.enrollPreviewSession = nil
+            self.activeCameraName = ""
             self.enrollProgress = 0
             self.enrollStatusText = ""
         }
+        if Thread.isMainThread { runOnMain() } else { DispatchQueue.main.async(execute: runOnMain) }
     }
 
     func resetEnrolledFace() {
-        captureQueue.async { [weak self] in
+        biometricQueue.async { [weak self] in
             self?.enrolledProfile = nil
             FaceKeychainStore.delete()
             try? FileManager.default.removeItem(at: Self.legacyStorageURL)
@@ -756,17 +1047,17 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: reveal)
         }
 
+        let gen = bumpSessionGeneration()
         captureQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.currentSessionGeneration() == gen else { return }
+            self.scanVerifyInFlight = false
             self.mismatchCount = 0
             self.matchStreak = 0
             self.liveSampleBoxes.removeAll()
-            self.liveEyeRatios.removeAll()
             self.liveYaws.removeAll()
-            self.liveQualitySamples.removeAll()
+            self.livePitches.removeAll()
             self.lastFrameAnalyzedAt = 0
-            self.captureMode = .scan(reason: reason)
-            let ok = self.startSessionOnCaptureQueue(attachPreview: false)
+            let (ok, _) = self.startSessionOnCaptureQueue(mode: .scan(reason: reason), attachPreview: false)
             if !ok {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
@@ -777,7 +1068,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 return
             }
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.currentSessionGeneration() == gen else { return }
                 let timeout = DispatchWorkItem { [weak self] in
                     self?.finishScanWithNoFace()
                 }
@@ -789,70 +1080,143 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     private func beginCameraEnrollment() {
         isEnrolling = true
+        enrollFaceLocked = false
+        enrollCenterCaptured = false
+        enrollFaceBox = nil
+        enrollHeadVector = .zero
+        enrollCompletedSectors = Array(repeating: false, count: Self.enrollSectorCount)
+        enrollActiveSector = nil
+        enrollSuggestedSector = nil
         enrollProgress = 0
-        enrollStatusText = Self.enrollPrompts[0]
+        enrollStatusText = "Opening MacBook camera…"
+        activeCameraName = ""
 
-        captureQueue.async { [weak self] in
-            guard let self else { return }
+        let gen = bumpSessionGeneration()
+        let runID = bumpEnrollRunID()
+
+        biometricQueue.async { [weak self] in
+            guard let self, self.currentEnrollRunID() == runID else { return }
             self.enrollCaptures.removeAll()
             self.enrollGeometries.removeAll()
-            self.lastEnrollSampleAt = 0
+            self.enrollFinalizing = false
+        }
+
+        captureQueue.async { [weak self] in
+            guard let self, self.currentSessionGeneration() == gen else { return }
+            self.activeEnrollRunID = runID
+            self.enrollSectorsDone = Array(repeating: false, count: Self.enrollSectorCount)
+            self.enrollCenterDone = false
+            self.enrollCenterFrames = 0
+            self.enrollBaselineYaw = 0
+            self.enrollBaselinePitch = 0
+            self.enrollBaselineMidY = 0.5
+            self.enrollSmoothedX = 0
+            self.enrollSmoothedY = 0
+            self.lastSectorCaptureAt = 0
             self.lastFrameAnalyzedAt = 0
-            self.captureMode = .enroll
-            let ok = self.startSessionOnCaptureQueue(attachPreview: true)
+            let (ok, errText) = self.startSessionOnCaptureQueue(mode: .enroll, attachPreview: true)
             if !ok {
                 DispatchQueue.main.async { [weak self] in
-                    self?.isEnrolling = false
-                    self?.enrollPreviewSession = nil
-                    self?.enrollStatusText = "No camera found on this Mac."
+                    guard let self else { return }
+                    self.isEnrolling = false
+                    self.enrollFaceLocked = false
+                    self.enrollPreviewSession = nil
+                    self.activeCameraName = ""
+                    self.enrollStatusText = errText ?? "Could not start MacBook camera. Make sure Camera access is allowed and no other app holds it."
                 }
                 return
             }
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                let timeout = DispatchWorkItem { [weak self] in
-                    guard let self, self.isEnrolling else { return }
-                    self.cancelEnrollment()
-                    self.enrollStatusText = "No clear face detected — try in brighter lighting."
-                }
-                self.activeTimeoutWork = timeout
-                DispatchQueue.main.asyncAfter(deadline: .now() + 18.0, execute: timeout)
+                guard let self, self.isEnrolling, self.currentSessionGeneration() == gen else { return }
+                self.enrollStatusText = "Position your face inside the circle"
+                self.resetEnrollmentTimeout()
             }
         }
     }
 
-    private func startSessionOnCaptureQueue(attachPreview: Bool) -> Bool {
+    private func resetEnrollmentTimeout() {
+        activeTimeoutWork?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.isEnrolling else { return }
+            self.cancelEnrollment()
+            self.enrollStatusText = "Face setup timed out — face your MacBook camera in good light and try again."
+        }
+        activeTimeoutWork = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45.0, execute: timeout)
+    }
+
+    private func startSessionOnCaptureQueue(mode: CaptureMode, attachPreview: Bool) -> (Bool, String?) {
         stopSessionOnCaptureQueue()
+
+        let deviceTypes: [AVCaptureDevice.DeviceType]
+        if #available(macOS 14.0, *) {
+            deviceTypes = [.builtInWideAngleCamera, .external]
+        } else {
+            deviceTypes = [.builtInWideAngleCamera, .externalUnknown]
+        }
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: deviceTypes,
+            mediaType: .video,
+            position: .unspecified
+        )
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
-            ?? AVCaptureDevice.default(for: .video),
-              let input = try? AVCaptureDeviceInput(device: device)
-        else { return false }
+            ?? discovery.devices.first(where: { $0.position == .front })
+            ?? discovery.devices.first
+            ?? AVCaptureDevice.default(for: .video)
+        else {
+            return (false, "No camera detected on this MacBook.")
+        }
+
+        let input: AVCaptureDeviceInput
+        do {
+            input = try AVCaptureDeviceInput(device: device)
+        } catch {
+            return (false, "Unable to access \(device.localizedName): \(error.localizedDescription)")
+        }
 
         let cap = AVCaptureSession()
         cap.beginConfiguration()
-        cap.sessionPreset = .medium
-        guard cap.canAddInput(input) else { return false }
+        if cap.canSetSessionPreset(.vga640x480) {
+            cap.sessionPreset = .vga640x480
+        } else {
+            cap.sessionPreset = .medium
+        }
+        guard cap.canAddInput(input) else {
+            cap.commitConfiguration()
+            return (false, "Could not attach \(device.localizedName) to capture session.")
+        }
         cap.addInput(input)
 
         let output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
         output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         output.setSampleBufferDelegate(self, queue: captureQueue)
-        guard cap.canAddOutput(output) else { return false }
+        guard cap.canAddOutput(output) else {
+            cap.commitConfiguration()
+            return (false, "Could not initialize video stream for Face Scan.")
+        }
         cap.addOutput(output)
         cap.commitConfiguration()
 
+        captureMode = mode
         session = cap
+        let camName = device.localizedName
         if attachPreview {
-            DispatchQueue.main.async { self.enrollPreviewSession = cap }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isEnrolling else { return }
+                self.activeCameraName = camName
+                self.enrollPreviewSession = cap
+            }
         }
         cap.startRunning()
-        return true
+        return (true, nil)
     }
 
     private func stopCameraCapture() {
+        let stopGen = bumpSessionGeneration()
         captureQueue.async { [weak self] in
-            self?.stopSessionOnCaptureQueue()
+            guard let self, self.currentSessionGeneration() == stopGen else { return }
+            self.stopSessionOnCaptureQueue()
         }
     }
 
@@ -864,11 +1228,20 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         }
     }
 
-    // MARK: - Vision Biometric Frame Processing
+    // MARK: - Vision 30fps Tracking & Background Biometric Encoding
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         let now = CACurrentMediaTime()
-        guard (now - lastFrameAnalyzedAt) >= 0.11 else { return }
+        let minInterval: CFTimeInterval = {
+            switch captureMode {
+            case .enroll:        return 0.030 // ~33 fps instant live face & head-pose tracking
+            case .scan:          return 0.040 // ~25 fps fast unlock tracking
+            case .presenceCheck: return 0.10
+            case .shieldWatch:   return 0.08
+            case .none:          return 1.0
+            }
+        }()
+        guard (now - lastFrameAnalyzedAt) >= minInterval else { return }
         lastFrameAnalyzedAt = now
 
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
@@ -882,33 +1255,62 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             processEnrollFrame(pixelBuffer: pixelBuffer, now: now)
         case .presenceCheck:
             processPresenceFrame(pixelBuffer: pixelBuffer)
+        case .shieldWatch:
+            processShieldWatchFrame(pixelBuffer: pixelBuffer)
         }
     }
 
-    private func detectFaces(in pixelBuffer: CVPixelBuffer) -> [VNFaceObservation] {
-        let landmarksReq = VNDetectFaceLandmarksRequest()
-        let qualityReq = VNDetectFaceCaptureQualityRequest()
+    /// Ultra-fast (~6–10 ms) Apple Vision face rectangle + 3D head pose (`yaw`, `pitch`, `roll`) detector.
+    /// Never runs heavy 65-point landmarks or neural feature prints on the live camera capture queue.
+    private func detectFaceRects(in pixelBuffer: CVPixelBuffer) -> [VNFaceObservation] {
+        let req = VNDetectFaceRectanglesRequest()
+        req.revision = VNDetectFaceRectanglesRequestRevision3
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
-        try? handler.perform([landmarksReq, qualityReq])
-        let landmarkFaces = landmarksReq.results ?? []
-        let qualityFaces = qualityReq.results ?? []
-        // Merge capture quality scores onto landmark observations by closest center
-        for lf in landmarkFaces {
-            if let match = qualityFaces.min(by: {
-                hypot($0.boundingBox.midX - lf.boundingBox.midX, $0.boundingBox.midY - lf.boundingBox.midY) <
-                hypot($1.boundingBox.midX - lf.boundingBox.midX, $1.boundingBox.midY - lf.boundingBox.midY)
-            }), let q = match.faceCaptureQuality {
-                lf.setValue(q, forKey: "faceCaptureQuality")
-            }
-        }
-        return landmarkFaces.sorted {
+        try? handler.perform([req])
+        let faces = req.results ?? []
+        return faces.sorted {
             ($0.boundingBox.width * $0.boundingBox.height) > ($1.boundingBox.width * $1.boundingBox.height)
         }
     }
 
-    /// Extracts a 6-dimensional scale-invariant craniofacial geometry descriptor from Vision landmarks.
-    private func extractGeometryVector(from face: VNFaceObservation) -> [Float]? {
-        guard let lm = face.landmarks,
+    /// Hardware-accelerated sub-millisecond conversion from CVPixelBuffer to CGImage so CVPixelBuffer
+    /// is released back to AVFoundation's buffer pool immediately before offloading to `biometricQueue`.
+    private func makeCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+        var cg: CGImage?
+        let status = VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &cg)
+        return status == noErr ? cg : nil
+    }
+
+    /// Maps Vision's normalized bottom-left unmirrored `boundingBox` into the exact `[0...1]` top-left
+    /// coordinates of our horizontally mirrored `resizeAspectFill` 1:1 circular preview viewport.
+    private func mirroredSquareRect(for visionBox: CGRect, pixelWidth: Int, pixelHeight: Int) -> CGRect {
+        let fw = CGFloat(max(1, pixelWidth))
+        let fh = CGFloat(max(1, pixelHeight))
+        let mx = 1.0 - visionBox.maxX
+        let my = 1.0 - visionBox.maxY
+        let mw = visionBox.width
+        let mh = visionBox.height
+        if fw > fh {
+            let scale = fw / fh
+            let offsetX = (scale - 1.0) * 0.5
+            return CGRect(x: mx * scale - offsetX, y: my, width: mw * scale, height: mh)
+        } else if fh > fw {
+            let scale = fh / fw
+            let offsetY = (scale - 1.0) * 0.5
+            return CGRect(x: mx, y: my * scale - offsetY, width: mw, height: mh * scale)
+        }
+        return CGRect(x: mx, y: my, width: mw, height: mh)
+    }
+
+    /// Extracts a 6-dimensional scale-invariant craniofacial geometry descriptor on `biometricQueue`.
+    private func extractGeometryVector(from cgImage: CGImage) -> [Float]? {
+        let req = VNDetectFaceLandmarksRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+        try? handler.perform([req])
+        guard let face = req.results?.max(by: {
+            ($0.boundingBox.width * $0.boundingBox.height) < ($1.boundingBox.width * $1.boundingBox.height)
+        }),
+              let lm = face.landmarks,
               let leftEye = lm.leftEye,
               let rightEye = lm.rightEye,
               let nose = lm.nose,
@@ -926,11 +1328,6 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             guard let lo = xs.min(), let hi = xs.max() else { return 0 }
             return hi - lo
         }
-        func spanY(_ region: VNFaceLandmarkRegion2D) -> CGFloat {
-            let ys = region.normalizedPoints.map(\.y)
-            guard let lo = ys.min(), let hi = ys.max() else { return 0 }
-            return hi - lo
-        }
 
         guard let le = centroid(leftEye), let re = centroid(rightEye),
               let nc = centroid(nose), let mc = centroid(outerLips) else { return nil }
@@ -945,18 +1342,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         let mouthWidth = spanX(outerLips) / iod
         let noseWidth = spanX(nose) / iod
         let eyeWidth = ((spanX(leftEye) + spanX(rightEye)) / 2) / iod
-        let _ = spanY(leftEye)
         return [Float(eyeToNose), Float(eyeToMouth), Float(noseToMouth), Float(mouthWidth), Float(noseWidth), Float(eyeWidth)]
-    }
-
-    private func eyeAspectRatio(from face: VNFaceObservation) -> CGFloat? {
-        guard let lm = face.landmarks, let le = lm.leftEye, let re = lm.rightEye else { return nil }
-        func ratio(_ r: VNFaceLandmarkRegion2D) -> CGFloat {
-            let xs = r.normalizedPoints.map(\.x), ys = r.normalizedPoints.map(\.y)
-            guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max(), (x1 - x0) > 0.01 else { return 0 }
-            return (y1 - y0) / (x1 - x0)
-        }
-        return (ratio(le) + ratio(re)) * 0.5
     }
 
     private func geometryDistance(_ a: [Float], _ b: [Float]) -> Float {
@@ -969,49 +1355,43 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         return sqrt(sum)
     }
 
-    private func evaluateLiveness(with face: VNFaceObservation) -> Bool {
+    private func evaluateFastLiveness(with face: VNFaceObservation) -> Bool {
         liveSampleBoxes.append(face.boundingBox)
-        if let ear = eyeAspectRatio(from: face) { liveEyeRatios.append(ear) }
         if let yaw = face.yaw?.doubleValue { liveYaws.append(yaw) }
-        if let q = face.faceCaptureQuality { liveQualitySamples.append(q) }
+        if let pitch = face.pitch?.doubleValue { livePitches.append(pitch) }
 
-        if liveSampleBoxes.count > 12 { liveSampleBoxes.removeFirst() }
-        if liveEyeRatios.count > 12 { liveEyeRatios.removeFirst() }
-        if liveYaws.count > 12 { liveYaws.removeFirst() }
-        if liveQualitySamples.count > 12 { liveQualitySamples.removeFirst() }
+        if liveSampleBoxes.count > 10 { liveSampleBoxes.removeFirst() }
+        if liveYaws.count > 10 { liveYaws.removeFirst() }
+        if livePitches.count > 10 { livePitches.removeFirst() }
 
         guard liveSampleBoxes.count >= 3 else { return false }
 
-        // A live human in front of a MacBook camera shows natural subtle eye-aspect variation,
-        // head micro-parallax (yaw or sub-pixel center movement), or capture-quality depth cues.
-        let earSpread: CGFloat = (liveEyeRatios.max() ?? 0) - (liveEyeRatios.min() ?? 0)
+        // A live human in front of a MacBook camera shows natural subtle 3D yaw/pitch parallax
+        // and tiny sub-pixel position drift across 3+ consecutive 25 fps frames (~120 ms).
         let yawSpread: Double = (liveYaws.max() ?? 0) - (liveYaws.min() ?? 0)
+        let pitchSpread: Double = (livePitches.max() ?? 0) - (livePitches.min() ?? 0)
         let dx = (liveSampleBoxes.map(\.midX).max() ?? 0) - (liveSampleBoxes.map(\.midX).min() ?? 0)
         let dy = (liveSampleBoxes.map(\.midY).max() ?? 0) - (liveSampleBoxes.map(\.midY).min() ?? 0)
         let motion = hypot(dx, dy)
-        let avgQuality = liveQualitySamples.isEmpty ? 0.5 : (liveQualitySamples.reduce(0, +) / Float(liveQualitySamples.count))
 
-        // Blink or noticeable eye motion, micro head parallax, or clear natural camera depth
-        return earSpread > 0.018 || yawSpread > 0.014 || (motion > 0.0022 && motion < 0.25 && avgQuality > 0.22)
+        return yawSpread > 0.006 || pitchSpread > 0.005 || (motion > 0.0010 && motion < 0.28)
     }
 
-    private func computeFaceFeaturePrint(in pixelBuffer: CVPixelBuffer, boundingBox: CGRect, preferredRevision: Int? = nil) -> (VNFeaturePrintObservation, Int)? {
-        let full = CIImage(cvPixelBuffer: pixelBuffer)
-        let ext = full.extent
-        let w = boundingBox.width * ext.width
-        let h = boundingBox.height * ext.height
+    private func computeFaceFeaturePrint(in cgImage: CGImage, boundingBox: CGRect, preferredRevision: Int? = nil) -> (VNFeaturePrintObservation, Int)? {
+        let imgW = CGFloat(cgImage.width)
+        let imgH = CGFloat(cgImage.height)
+        let w = boundingBox.width * imgW
+        let h = boundingBox.height * imgH
         let padX = w * 0.14
         let padY = h * 0.16
         let cropRect = CGRect(
-            x: boundingBox.minX * ext.width - padX,
-            y: boundingBox.minY * ext.height - padY,
+            x: boundingBox.minX * imgW - padX,
+            y: (1.0 - boundingBox.maxY) * imgH - padY,
             width: w + padX * 2,
             height: h + padY * 2
-        ).intersection(ext)
-        guard cropRect.width >= 36, cropRect.height >= 36 else { return nil }
-
-        let cropped = full.cropped(to: cropRect)
-        guard let cg = ciContext.createCGImage(cropped, from: cropped.extent) else { return nil }
+        ).intersection(CGRect(x: 0, y: 0, width: imgW, height: imgH)).integral
+        guard cropRect.width >= 36, cropRect.height >= 36,
+              let cropped = cgImage.cropping(to: cropRect) else { return nil }
 
         let req = VNGenerateImageFeaturePrintRequest()
         let chosenRevision: Int
@@ -1026,16 +1406,16 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             chosenRevision = VNGenerateImageFeaturePrintRequestRevision1
         }
 
-        let handler = VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:])
+        let handler = VNImageRequestHandler(cgImage: cropped, orientation: .up, options: [:])
         try? handler.perform([req])
         guard let obs = req.results?.first as? VNFeaturePrintObservation else { return nil }
         return (obs, chosenRevision)
     }
 
     private func processScanFrame(pixelBuffer: CVPixelBuffer, reason: FaceScanReason) {
-        let faces = detectFaces(in: pixelBuffer).filter { $0.boundingBox.width >= 0.08 }
+        let faces = detectFaceRects(in: pixelBuffer).filter { $0.boundingBox.width >= 0.07 }
 
-        guard let primary = faces.first, primary.landmarks != nil else {
+        guard let primary = faces.first else {
             DispatchQueue.main.async {
                 if self.faceDetectedInFrame {
                     self.faceDetectedInFrame = false
@@ -1047,7 +1427,6 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
         // Shoulder-surfer protection: warn if 2+ distinct faces are watching the screen
         if AppSettings.shared.faceScanShoulderAlert, faces.count >= 2, reason != .manual || isEnrolled {
-            // Confirm second face is reasonably prominent (> 6% frame width)
             if faces[1].boundingBox.width >= 0.07 {
                 stopSessionOnCaptureQueue()
                 finishScanShoulderAlert(count: faces.count)
@@ -1059,7 +1438,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         let ny = max(-1, min(1, (0.5 - primary.boundingBox.midY) * 2.4))
 
         let requireLiveness = AppSettings.shared.faceScanLivenessEnabled
-        let isLive = !requireLiveness || evaluateLiveness(with: primary)
+        let isLive = !requireLiveness || evaluateFastLiveness(with: primary)
 
         DispatchQueue.main.async {
             self.faceDetectedInFrame = true
@@ -1071,7 +1450,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                     self.phase = .scanning(statusText: "Checking Liveness…")
                 } else {
                     self.scanProgress = max(self.scanProgress, 0.72)
-                    self.phase = .scanning(statusText: self.isEnrolled ? "Verifying Identity…" : "Face Verified")
+                    self.phase = .scanning(statusText: self.isEnrolled ? "Verifying Owner…" : "Face Verified")
                 }
             }
         }
@@ -1080,132 +1459,342 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             return
         }
 
-        // Case A: Enrolled biometric owner -> Dual Neural FeaturePrint + Craniofacial Geometry verification
-        if let profile = enrolledProfile {
-            guard let (livePrint, _) = computeFaceFeaturePrint(in: pixelBuffer, boundingBox: primary.boundingBox, preferredRevision: profile.revision) else {
-                return
-            }
-            var bestFeatureDist: Float = .greatestFiniteMagnitude
-            for stored in profile.observations {
-                var d: Float = .greatestFiniteMagnitude
-                if (try? livePrint.computeDistance(&d, to: stored)) != nil {
-                    bestFeatureDist = min(bestFeatureDist, d)
+        // Dispatch biometric match on biometricQueue (one in flight at a time so captureQueue stays 25fps!)
+        guard !scanVerifyInFlight else { return }
+        guard let cgImage = makeCGImage(from: pixelBuffer) else { return }
+        scanVerifyInFlight = true
+        let bbox = primary.boundingBox
+        let scanGen = currentSessionGeneration()
+
+        biometricQueue.async { [weak self] in
+            guard let self else { return }
+            defer {
+                self.captureQueue.async { [weak self] in
+                    self?.scanVerifyInFlight = false
                 }
             }
+            guard self.currentSessionGeneration() == scanGen else { return }
 
-            let isRev2: Bool
-            if #available(macOS 14.0, *) {
-                isRev2 = (profile.revision == VNGenerateImageFeaturePrintRequestRevision2)
-            } else {
-                isRev2 = false
-            }
-            let strictness = FaceMatchStrictness.resolve(AppSettings.shared.faceScanStrictness)
-            let featureLimit = strictness.featureThreshold(isRevision2: isRev2)
-
-            // Secondary geometric cross-check (if profile includes enrolled geometry vectors)
-            var geometryOK = true
-            let storedGeos = profile.floatGeometryVectors
-            if !storedGeos.isEmpty, let liveGeo = extractGeometryVector(from: primary) {
-                let bestGeoDist = storedGeos.map { geometryDistance(liveGeo, $0) }.min() ?? 0
-                geometryOK = bestGeoDist <= strictness.geometryThreshold
-            }
-
-            if bestFeatureDist <= featureLimit && geometryOK {
-                matchStreak += 1
-                mismatchCount = 0
-                let normalized = max(0, min(1, 1.0 - (bestFeatureDist / (featureLimit * 1.45))))
-                let confidencePct = Int(round(82.0 + Double(normalized) * 17.0))
-                DispatchQueue.main.async { self.scanProgress = min(0.95, 0.76 + Double(self.matchStreak) * 0.1) }
-
-                if matchStreak >= 2 {
-                    stopSessionOnCaptureQueue()
-                    let detail: String
-                    switch reason {
-                    case .unlockPrivacy, .unlockShield: detail = "Unlocked"
-                    case .wakeUnlock:                   detail = "Identity Verified"
-                    case .manual:                       detail = "Identity Verified"
+            if let profile = self.enrolledProfile {
+                guard let (livePrint, _) = self.computeFaceFeaturePrint(in: cgImage, boundingBox: bbox, preferredRevision: profile.revision) else {
+                    return
+                }
+                var bestFeatureDist: Float = .greatestFiniteMagnitude
+                for stored in profile.observations {
+                    var d: Float = .greatestFiniteMagnitude
+                    if (try? livePrint.computeDistance(&d, to: stored)) != nil {
+                        bestFeatureDist = min(bestFeatureDist, d)
                     }
-                    finishScanVerified(detail: detail, confidence: confidencePct, reason: reason)
+                }
+
+                let isRev2: Bool
+                if #available(macOS 14.0, *) {
+                    isRev2 = (profile.revision == VNGenerateImageFeaturePrintRequestRevision2)
+                } else {
+                    isRev2 = false
+                }
+                let strictness = FaceMatchStrictness.resolve(AppSettings.shared.faceScanStrictness)
+                let featureLimit = strictness.featureThreshold(isRevision2: isRev2)
+
+                var geometryOK = true
+                let storedGeos = profile.floatGeometryVectors
+                if !storedGeos.isEmpty, let liveGeo = self.extractGeometryVector(from: cgImage) {
+                    let bestGeoDist = storedGeos.map { self.geometryDistance(liveGeo, $0) }.min() ?? 0
+                    geometryOK = bestGeoDist <= strictness.geometryThreshold
+                }
+
+                self.captureQueue.async { [weak self] in
+                    guard let self, self.currentSessionGeneration() == scanGen else { return }
+                    if bestFeatureDist <= featureLimit && geometryOK {
+                        self.matchStreak += 1
+                        self.mismatchCount = 0
+                        let normalized = max(0, min(1, 1.0 - (bestFeatureDist / (featureLimit * 1.45))))
+                        let confidencePct = Int(round(84.0 + Double(normalized) * 15.0))
+                        DispatchQueue.main.async { self.scanProgress = min(0.95, 0.78 + Double(self.matchStreak) * 0.1) }
+
+                        if self.matchStreak >= 2 {
+                            self.stopSessionOnCaptureQueue()
+                            let detail: String
+                            switch reason {
+                            case .unlockPrivacy, .unlockShield: detail = "Unlocked"
+                            case .wakeUnlock, .manual:          detail = "Owner Verified"
+                            }
+                            self.finishScanVerified(detail: detail, confidence: confidencePct, reason: reason)
+                        }
+                    } else {
+                        self.matchStreak = 0
+                        self.mismatchCount += 1
+                        if self.mismatchCount >= 6 {
+                            self.stopSessionOnCaptureQueue()
+                            self.finishScanNotRecognized(reason: reason)
+                        }
+                    }
                 }
             } else {
-                matchStreak = 0
-                mismatchCount += 1
-                if mismatchCount >= 8 {
-                    stopSessionOnCaptureQueue()
-                    finishScanNotRecognized(reason: reason)
+                // Un-enrolled live face detection mode
+                self.captureQueue.async { [weak self] in
+                    guard let self, self.currentSessionGeneration() == scanGen else { return }
+                    self.matchStreak += 1
+                    DispatchQueue.main.async { self.scanProgress = min(0.95, 0.55 + Double(self.matchStreak) * 0.18) }
+                    if self.matchStreak >= 2 {
+                        self.stopSessionOnCaptureQueue()
+                        let detail = reason == .unlockShield || reason == .unlockPrivacy ? "Unlocked" : "Face Verified"
+                        self.finishScanVerified(detail: detail, confidence: nil, reason: reason)
+                    }
                 }
-            }
-        } else {
-            // Case B: Live detection mode (before personal enrollment)
-            matchStreak += 1
-            DispatchQueue.main.async { self.scanProgress = min(0.95, 0.55 + Double(self.matchStreak) * 0.14) }
-            if matchStreak >= 3 {
-                stopSessionOnCaptureQueue()
-                let detail = reason == .unlockShield || reason == .unlockPrivacy ? "Unlocked" : "Face Verified"
-                finishScanVerified(detail: detail, confidence: nil, reason: reason)
             }
         }
     }
 
+    /// Real-time 30 fps Apple Face ID-style 360° head-pose interactive enrollment.
+    /// Tracks your face box + 3D yaw/pitch live at ~8 ms/frame, lighting up each of the 8 directional
+    /// ring sectors as you actually turn your head, while encoding neural + geometric biometrics off-thread.
     private func processEnrollFrame(pixelBuffer: CVPixelBuffer, now: CFTimeInterval) {
-        guard (now - lastEnrollSampleAt) >= 0.34 else { return }
-        let faces = detectFaces(in: pixelBuffer)
-        guard let face = faces.first,
-              face.boundingBox.width >= 0.14,
-              face.landmarks != nil else {
+        let faces = detectFaceRects(in: pixelBuffer)
+        let pixW = CVPixelBufferGetWidth(pixelBuffer)
+        let pixH = CVPixelBufferGetHeight(pixelBuffer)
+
+        guard let face = faces.first else {
             DispatchQueue.main.async {
-                if self.isEnrolling {
-                    self.enrollStatusText = "Center your face in the circle…"
+                guard self.isEnrolling else { return }
+                self.enrollFaceLocked = false
+                self.enrollFaceBox = nil
+                self.enrollActiveSector = nil
+                self.enrollStatusText = "Position your face inside the circle"
+            }
+            return
+        }
+
+        let squareBox = mirroredSquareRect(for: face.boundingBox, pixelWidth: pixW, pixelHeight: pixH)
+
+        // Instant framing feedback (generous desk distance so it feels effortless)
+        if face.boundingBox.width < 0.07 {
+            DispatchQueue.main.async {
+                guard self.isEnrolling else { return }
+                self.enrollFaceLocked = false
+                self.enrollFaceBox = squareBox
+                self.enrollActiveSector = nil
+                self.enrollStatusText = "Move closer to your MacBook camera"
+            }
+            return
+        }
+        if face.boundingBox.width > 0.85 {
+            DispatchQueue.main.async {
+                guard self.isEnrolling else { return }
+                self.enrollFaceLocked = false
+                self.enrollFaceBox = squareBox
+                self.enrollActiveSector = nil
+                self.enrollStatusText = "Move slightly back from camera"
+            }
+            return
+        }
+        if abs(squareBox.midX - 0.5) > 0.44 || abs(squareBox.midY - 0.5) > 0.44 {
+            DispatchQueue.main.async {
+                guard self.isEnrolling else { return }
+                self.enrollFaceLocked = false
+                self.enrollFaceBox = squareBox
+                self.enrollActiveSector = nil
+                self.enrollStatusText = "Center your face inside the circle"
+            }
+            return
+        }
+
+        let rawYaw = face.yaw?.doubleValue ?? 0
+        let rawPitch = face.pitch?.doubleValue ?? 0
+        let hasPitch = (face.pitch != nil)
+
+        // Stage 1: Instant Center Calibration (2 locked frames = ~65 ms), clamped to natural straight-ahead bounds
+        if !enrollCenterDone {
+            enrollCenterFrames += 1
+            let clampedYaw = max(-0.10, min(0.10, rawYaw))
+            let clampedPitch = max(-0.08, min(0.14, rawPitch))
+            if enrollCenterFrames == 1 {
+                enrollBaselineYaw = clampedYaw
+                enrollBaselinePitch = clampedPitch
+                enrollBaselineMidY = squareBox.midY
+            } else {
+                enrollBaselineYaw = (enrollBaselineYaw + clampedYaw) * 0.5
+                enrollBaselinePitch = (enrollBaselinePitch + clampedPitch) * 0.5
+                enrollBaselineMidY = (enrollBaselineMidY + squareBox.midY) * 0.5
+            }
+
+            if enrollCenterFrames >= 2 {
+                enrollCenterDone = true
+                lastSectorCaptureAt = now
+                if let cg = makeCGImage(from: pixelBuffer) {
+                    enqueueBiometricEnrollSample(cgImage: cg, boundingBox: face.boundingBox, runID: activeEnrollRunID, isFinal: false)
+                }
+                DispatchQueue.main.async {
+                    guard self.isEnrolling else { return }
+                    self.enrollFaceLocked = true
+                    self.enrollCenterCaptured = true
+                    self.enrollFaceBox = squareBox
+                    self.enrollHeadVector = .zero
+                    self.enrollProgress = 0.08
+                    self.enrollStatusText = "Move your head slowly in a circle"
+                    self.resetEnrollmentTimeout()
+                    Feedback.tap()
+                }
+            } else {
+                DispatchQueue.main.async {
+                    guard self.isEnrolling else { return }
+                    self.enrollFaceLocked = true
+                    self.enrollFaceBox = squareBox
+                    self.enrollStatusText = "Hold steady — locking your face…"
                 }
             }
             return
         }
-        guard let (obs, rev) = computeFaceFeaturePrint(in: pixelBuffer, boundingBox: face.boundingBox) else { return }
-        lastEnrollSampleAt = now
-        enrollCaptures.append(obs)
-        if let geo = extractGeometryVector(from: face) {
-            enrollGeometries.append(geo)
-        }
-        let count = enrollCaptures.count
-        let progress = Double(count) / Double(Self.enrollTargetSamples)
 
-        DispatchQueue.main.async {
-            self.enrollProgress = progress
-            if count < Self.enrollTargetSamples {
-                let prompt = Self.enrollPrompts[min(count, Self.enrollPrompts.count - 1)]
-                self.enrollStatusText = "\(prompt) (\(count)/\(Self.enrollTargetSamples))"
-                Feedback.tap()
+        // Stage 2: 30 fps Interactive 360° Head-Control Tracking
+        let relYaw = rawYaw - enrollBaselineYaw
+        let relPitch: Double = hasPitch
+            ? (rawPitch - enrollBaselinePitch)
+            : Double(squareBox.midY - enrollBaselineMidY) * 0.75
+
+        // Effortless MacBook head-turn calibration (~9° yaw / ~6° pitch reaches full ring edge)
+        let targetX = CGFloat(max(-1.0, min(1.0, (-relYaw) / 0.16)))
+        let targetY = CGFloat(max(-1.0, min(1.0, relPitch / 0.10)))
+
+        enrollSmoothedX += (targetX - enrollSmoothedX) * 0.52
+        enrollSmoothedY += (targetY - enrollSmoothedY) * 0.52
+
+        let radius = hypot(enrollSmoothedX, enrollSmoothedY)
+        var currentSector: Int? = nil
+        var capturedNewSector = false
+
+        if radius >= 0.28 {
+            let theta = atan2(Double(enrollSmoothedY), Double(enrollSmoothedX))
+            let clockwiseFromTop = (theta + .pi * 0.5 + 2.0 * .pi).truncatingRemainder(dividingBy: 2.0 * .pi)
+            let sector = Int((clockwiseFromTop + .pi / 8.0) / (.pi / 4.0)) % Self.enrollSectorCount
+            currentSector = sector
+
+            if !enrollSectorsDone[sector], (now - lastSectorCaptureAt) >= 0.08 {
+                enrollSectorsDone[sector] = true
+                lastSectorCaptureAt = now
+                capturedNewSector = true
+
+                let doneCount = enrollSectorsDone.filter { $0 }.count
+                let isFinal = (doneCount >= Self.enrollSectorCount)
+                if let cg = makeCGImage(from: pixelBuffer) {
+                    enqueueBiometricEnrollSample(cgImage: cg, boundingBox: face.boundingBox, runID: activeEnrollRunID, isFinal: isFinal)
+                } else if isFinal {
+                    finalizeEnrollmentIfReady(runID: activeEnrollRunID)
+                }
+
+                if isFinal {
+                    stopSessionOnCaptureQueue()
+                }
             }
         }
 
-        if count >= Self.enrollTargetSamples {
-            let profile = StoredFaceProfile(
-                revision: rev,
-                observations: enrollCaptures,
-                geometryVectors: enrollGeometries,
-                enrolledAt: Date()
-            )
-            enrolledProfile = profile
-            let inKeychain = saveProfile(profile)
-            stopSessionOnCaptureQueue()
+        let sectorsSnapshot = enrollSectorsDone
+        let doneCount = sectorsSnapshot.filter { $0 }.count
+        let remaining = (0..<Self.enrollSectorCount).filter { !sectorsSnapshot[$0] }
+        let suggestedSector: Int? = (doneCount >= 5 && !remaining.isEmpty) ? remaining.first : nil
+        let headVec = CGPoint(x: enrollSmoothedX, y: enrollSmoothedY)
 
-            DispatchQueue.main.async {
-                self.activeTimeoutWork?.cancel()
-                self.activeTimeoutWork = nil
-                self.isEnrolling = false
-                self.enrollPreviewSession = nil
-                self.isEnrolled = true
-                self.storedInKeychain = inKeychain
-                self.enrolledDate = profile.enrolledAt
-                self.enrolledSampleCount = profile.observations.count
-                self.isPrivacyUnlocked = true
-                self.enrollStatusText = inKeychain
-                    ? "Enrolled & encrypted in macOS Keychain (\(profile.observations.count) angles)"
-                    : "Face enrolled on-device (\(profile.observations.count) angles)"
-                FaceScanSound.shared.play(.verified)
+        let desiredStatus: String = {
+            if doneCount >= Self.enrollSectorCount {
+                return "Encrypting in macOS Keychain…"
+            } else if let nextSec = suggestedSector {
+                return "\(Self.enrollSectorHints[nextSec]) (\(doneCount)/\(Self.enrollSectorCount))"
+            } else {
+                return "Move your head slowly in a circle (\(doneCount)/\(Self.enrollSectorCount))"
+            }
+        }()
+
+        DispatchQueue.main.async {
+            guard self.isEnrolling else { return }
+            self.enrollFaceLocked = true
+            self.enrollFaceBox = squareBox
+            self.enrollHeadVector = headVec
+            self.enrollActiveSector = currentSector
+            self.enrollSuggestedSector = suggestedSector
+            if self.enrollStatusText != desiredStatus {
+                self.enrollStatusText = desiredStatus
+            }
+
+            if capturedNewSector {
+                self.enrollCompletedSectors = sectorsSnapshot
+                self.enrollProgress = 0.08 + (Double(doneCount) / Double(Self.enrollSectorCount)) * 0.92
+                self.resetEnrollmentTimeout()
                 if AppSettings.shared.haptics {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 }
+            }
+        }
+    }
+
+    private func enqueueBiometricEnrollSample(cgImage: CGImage, boundingBox: CGRect, runID: UInt64, isFinal: Bool) {
+        biometricQueue.async { [weak self] in
+            guard let self, self.currentEnrollRunID() == runID else { return }
+            if let (obs, rev) = self.computeFaceFeaturePrint(in: cgImage, boundingBox: boundingBox) {
+                self.enrollCaptures.append(obs)
+                self.enrollRevision = rev
+            }
+            if let geo = self.extractGeometryVector(from: cgImage) {
+                self.enrollGeometries.append(geo)
+            }
+            if isFinal {
+                self.finalizeEnrollmentOnBiometricQueue(runID: runID)
+            }
+        }
+    }
+
+    private func finalizeEnrollmentIfReady(runID: UInt64) {
+        biometricQueue.async { [weak self] in
+            self?.finalizeEnrollmentOnBiometricQueue(runID: runID)
+        }
+    }
+
+    private func finalizeEnrollmentOnBiometricQueue(runID: UInt64) {
+        guard currentEnrollRunID() == runID, !enrollFinalizing else { return }
+        enrollFinalizing = true
+        guard !enrollCaptures.isEmpty else {
+            DispatchQueue.main.async {
+                guard self.currentEnrollRunID() == runID else { return }
+                self.isEnrolling = false
+                self.enrollPreviewSession = nil
+                self.enrollStatusText = "Could not capture clear biometric prints — please try again in good light."
+            }
+            return
+        }
+
+        let profile = StoredFaceProfile(
+            revision: enrollRevision,
+            observations: enrollCaptures,
+            geometryVectors: enrollGeometries,
+            enrolledAt: Date()
+        )
+        enrolledProfile = profile
+        let inKeychain = saveProfile(profile)
+
+        DispatchQueue.main.async {
+            guard self.currentEnrollRunID() == runID else { return }
+            self.activeTimeoutWork?.cancel()
+            self.activeTimeoutWork = nil
+            self.isEnrolling = false
+            self.enrollFaceLocked = false
+            self.enrollCenterCaptured = false
+            self.enrollFaceBox = nil
+            self.enrollHeadVector = .zero
+            self.enrollActiveSector = nil
+            self.enrollSuggestedSector = nil
+            self.enrollPreviewSession = nil
+            self.activeCameraName = ""
+            self.isEnrolled = true
+            self.storedInKeychain = inKeychain
+            self.enrolledDate = profile.enrolledAt
+            self.enrolledSampleCount = profile.observations.count
+            self.isPrivacyUnlocked = true
+            let ownerName = self.ownerDisplayName
+            self.enrollStatusText = inKeychain
+                ? "\(ownerName) enrolled & encrypted in macOS Keychain (\(profile.observations.count) angles)"
+                : "\(ownerName) enrolled on-device (\(profile.observations.count) angles)"
+            FaceScanSound.shared.play(.verified)
+            if AppSettings.shared.haptics {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             }
         }
     }
@@ -1302,6 +1891,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         dismissWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            self.lastShieldScanEndedAt = CACurrentMediaTime()
             self.phase = .idle
             self.faceOffset = .zero
             self.faceDetectedInFrame = false
@@ -1320,46 +1910,108 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         let s = AppSettings.shared
         guard s.faceScanEnabled, s.faceScanAwayAutoLock else { return }
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
-        guard phase == .idle, !isEnrolling, IslandState.shared?.showMirror != true else { return }
-        guard awayCountdownSeconds == nil else { return }
+        guard phase == .idle, !isEnrolling, !isScreenLocked, !isShieldActive, IslandState.shared?.showMirror != true else { return }
+        guard awayCountdownSeconds == nil, !awayProbeInFlight else { return }
 
+        let now = CACurrentMediaTime()
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-        if idle < 15.0 {
+        let awayDelay = max(15.0, s.faceScanAwayDelay)
+        let probeStartIdle = min(15.0, max(5.0, awayDelay * 0.30))
+        let probeInterval: TimeInterval = awayDelay <= 35.0 ? 4.0 : 6.0
+
+        // Active keyboard/mouse input means the owner is clearly at the MacBook — zero camera checks.
+        if idle < probeStartIdle {
+            awayLastPresenceAt = now
             awayMissingSince = nil
             return
         }
 
+        // If we already confirmed the user stepped away and the target delay (minus 3s countdown) elapsed,
+        // run one final quick check before triggering the cancelable countdown.
+        let triggerThreshold = max(5.0, awayDelay - 3.0)
+        let readyToTrigger = (awayMissingSince != nil) && ((now - (awayMissingSince ?? now)) >= triggerThreshold)
+        if !readyToTrigger, (now - awayLastProbeAt) < probeInterval {
+            return
+        }
+
+        awayLastProbeAt = now
+        awayProbeInFlight = true
+        let gen = bumpSessionGeneration()
         captureQueue.async { [weak self] in
-            guard let self else { return }
-            if case .none = self.captureMode {} else { return }
-            self.captureMode = .presenceCheck
-            self.lastFrameAnalyzedAt = 0
-            guard self.startSessionOnCaptureQueue(attachPreview: false) else {
-                self.captureMode = .none
+            guard let self, self.currentSessionGeneration() == gen else {
+                DispatchQueue.main.async { self?.awayProbeInFlight = false }
                 return
             }
-            self.captureQueue.asyncAfter(deadline: .now() + 0.65) { [weak self] in
-                guard let self else { return }
+            if case .none = self.captureMode {} else {
+                DispatchQueue.main.async { self.awayProbeInFlight = false }
+                return
+            }
+            self.lastFrameAnalyzedAt = 0
+            let (ok, _) = self.startSessionOnCaptureQueue(mode: .presenceCheck, attachPreview: false)
+            guard ok else {
+                self.captureMode = .none
+                DispatchQueue.main.async { self.awayProbeInFlight = false }
+                return
+            }
+            // Allow 1.1 s for MacBook camera auto-exposure warm-up; stops immediately (~0.25 s) if a face is seen.
+            self.captureQueue.asyncAfter(deadline: .now() + 1.15) { [weak self] in
+                guard let self, self.currentSessionGeneration() == gen else {
+                    DispatchQueue.main.async { self?.awayProbeInFlight = false }
+                    return
+                }
                 if case .presenceCheck = self.captureMode {
                     self.stopSessionOnCaptureQueue()
-                    DispatchQueue.main.async { self.recordAwayAbsence() }
+                    DispatchQueue.main.async {
+                        self.awayProbeInFlight = false
+                        self.recordAwayAbsence()
+                    }
                 }
             }
         }
     }
 
     private func processPresenceFrame(pixelBuffer: CVPixelBuffer) {
-        if let face = detectFaces(in: pixelBuffer).first, face.boundingBox.width >= 0.07 {
+        if let face = detectFaceRects(in: pixelBuffer).first, face.boundingBox.width >= 0.065 {
             stopSessionOnCaptureQueue()
-            DispatchQueue.main.async { self.awayMissingSince = nil }
+            DispatchQueue.main.async {
+                self.awayProbeInFlight = false
+                self.awayLastPresenceAt = CACurrentMediaTime()
+                self.awayMissingSince = nil
+            }
+        }
+    }
+
+    private func processShieldWatchFrame(pixelBuffer: CVPixelBuffer) {
+        if let face = detectFaceRects(in: pixelBuffer).first, face.boundingBox.width >= 0.065 {
+            stopSessionOnCaptureQueue()
+            DispatchQueue.main.async {
+                self.shieldProbeInFlight = false
+                guard self.isShieldActive, !self.isScreenLocked, self.phase == .idle else { return }
+                self.startScan(reason: .unlockShield)
+            }
         }
     }
 
     private func recordAwayAbsence() {
+        let s = AppSettings.shared
+        guard s.faceScanEnabled, s.faceScanAwayAutoLock else { return }
         let now = CACurrentMediaTime()
-        if awayMissingSince == nil { awayMissingSince = now }
-        let awayDelay = max(20.0, AppSettings.shared.faceScanAwayDelay)
-        if let since = awayMissingSince, (now - since) >= awayDelay {
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        if idle < 4.0 {
+            awayLastPresenceAt = now
+            awayMissingSince = nil
+            return
+        }
+        if awayMissingSince == nil {
+            // Anchor absence start to when the user actually stopped using / left the MacBook
+            // (never earlier than the last confirmed face presence, so hands-free reading never locks early).
+            let idleStart = now - idle
+            let lastSeen = awayLastPresenceAt ?? idleStart
+            awayMissingSince = max(idleStart, lastSeen)
+        }
+        let awayDelay = max(15.0, s.faceScanAwayDelay)
+        let triggerThreshold = max(5.0, awayDelay - 3.0)
+        if let since = awayMissingSince, (now - since) >= triggerThreshold {
             startAwayLockCountdown()
         }
     }
@@ -1367,29 +2019,53 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private func startAwayLockCountdown() {
         cancelAwayCountdown()
         awayCountdownSeconds = 3
-        awayInputMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .keyDown, .leftMouseDown]) { [weak self] _ in
+        let cancelOnActivity: () -> Void = { [weak self] in
             DispatchQueue.main.async {
+                self?.awayLastPresenceAt = CACurrentMediaTime()
                 self?.awayMissingSince = nil
                 self?.cancelAwayCountdown()
                 ActivityCenter.shared.dismiss(id: "facescan.away")
             }
         }
+        awayGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .keyDown, .leftMouseDown]) { _ in
+            cancelOnActivity()
+        }
+        awayLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .keyDown, .leftMouseDown]) { event in
+            cancelOnActivity()
+            return event
+        }
         postAwayCountdownHUD(seconds: 3)
-        awayCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] t in
             guard let self else { t.invalidate(); return }
+            let recentIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+            if recentIdle < 1.0 {
+                t.invalidate()
+                self.awayLastPresenceAt = CACurrentMediaTime()
+                self.awayMissingSince = nil
+                self.cancelAwayCountdown()
+                ActivityCenter.shared.dismiss(id: "facescan.away")
+                return
+            }
             let next = (self.awayCountdownSeconds ?? 1) - 1
             if next <= 0 {
                 t.invalidate()
                 self.cancelAwayCountdown()
                 self.awayMissingSince = nil
                 ActivityCenter.shared.dismiss(id: "facescan.away")
-                self.appendAudit(outcome: .awayLocked, reason: "Presence Guard", detail: "Stepped away — MacBook locked")
-                QuickSystem.lockScreen()
+                if AppSettings.shared.faceScanAwayLockMode == "system" {
+                    self.appendAudit(outcome: .awayLocked, reason: "Presence Guard", detail: "Stepped away — MacBook locked")
+                    QuickSystem.lockScreen()
+                } else {
+                    self.appendAudit(outcome: .awayLocked, reason: "Presence Guard", detail: "Stepped away — Privacy Shield active")
+                    self.activatePrivacyShield(autoScan: false, enableAutoReturn: true)
+                }
             } else {
                 self.awayCountdownSeconds = next
                 self.postAwayCountdownHUD(seconds: next)
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        awayCountdownTimer = timer
     }
 
     private func postAwayCountdownHUD(seconds: Int) {
@@ -1408,7 +2084,8 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private func cancelAwayCountdown() {
         awayCountdownTimer?.invalidate()
         awayCountdownTimer = nil
-        if let m = awayInputMonitor { NSEvent.removeMonitor(m); awayInputMonitor = nil }
+        if let m = awayGlobalMonitor { NSEvent.removeMonitor(m); awayGlobalMonitor = nil }
+        if let m = awayLocalMonitor { NSEvent.removeMonitor(m); awayLocalMonitor = nil }
         awayCountdownSeconds = nil
     }
 
