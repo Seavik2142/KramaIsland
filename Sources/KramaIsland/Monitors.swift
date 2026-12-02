@@ -13,6 +13,7 @@ final class BatteryWatcher {
     var onEvent: ((LiveActivity, BatteryChimeKind?) -> Void)?
     var onChange: ((Battery.Info) -> Void)?
     private var source: CFRunLoopSource?
+    private var powerStateObserver: NSObjectProtocol?
     private var last: Battery.Info?
     private var warnedLow: Set<Int> = []
     private var notifiedFull = false
@@ -26,11 +27,31 @@ final class BatteryWatcher {
         // If already plugged in at/above target when the app opens, don't fire a duplicate chime immediately.
         notifiedFull = current.onAC && (current.percent >= fullTarget || current.isCharged)
         onChange?(current)
+
+        // Fetch macOS's exact official Maximum Capacity % and Condition asynchronously on a utility queue.
+        Battery.refreshOfficialHealthAsync { [weak self] in
+            guard let self else { return }
+            let refreshed = Battery.read()
+            self.last = refreshed
+            self.onChange?(refreshed)
+        }
+
         let callback: IOPowerSourceCallbackType = { _ in BatteryWatcher.instance?.changed() }
         if let src = IOPSNotificationCreateRunLoopSource(callback, nil)?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), src, .defaultMode)
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
             source = src
         }
+
+        if powerStateObserver == nil {
+            powerStateObserver = NotificationCenter.default.addObserver(
+                forName: .NSProcessInfoPowerStateDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.changed()
+            }
+        }
+
         // If launched on battery while already critically low (<= 10%), alert cleanly once after settle.
         if !current.onAC, current.percent <= 10, AppSettings.shared.batteryLowAlertEnabled {
             let level = current.percent <= 5 ? 5 : 10
@@ -45,8 +66,12 @@ final class BatteryWatcher {
     }
 
     func stop() {
-        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode) }
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         source = nil
+        if let obs = powerStateObserver {
+            NotificationCenter.default.removeObserver(obs)
+            powerStateObserver = nil
+        }
     }
 
     private func clampedFullThreshold() -> Int {
@@ -66,6 +91,22 @@ final class BatteryWatcher {
         let s = AppSettings.shared
         let fullTarget = clampedFullThreshold()
         let lowTarget = clampedLowThreshold()
+
+        // 0. Native macOS Low Power Mode toggled
+        if was.isLowPowerMode != now.isLowPowerMode {
+            let on = now.isLowPowerMode
+            let activity = LiveActivity(
+                id: "battery.lpm",
+                kind: .battery,
+                symbol: on ? "battery.50percent" : "bolt.fill",
+                title: on ? "Low Power Mode On" : "Low Power Mode Off",
+                subtitle: now.detailText.isEmpty ? "\(now.percent)%" : "\(now.percent)% · \(now.detailText)",
+                progress: Double(now.percent) / 100.0,
+                tint: on ? UI.warning : UI.success,
+                duration: 3.2
+            )
+            onEvent?(activity, nil)
+        }
 
         // 1. Power adapter connected or disconnected
         if was.onAC != now.onAC {
@@ -126,30 +167,27 @@ final class BatteryWatcher {
 
     private func emitPowerChange(info: Battery.Info, target: Int) {
         let s = AppSettings.shared
-        let subtitle: String
-        if info.onAC {
-            if let mins = info.timeToFullMinutes {
-                subtitle = "\(info.percent)% · \(Battery.formatMinutes(mins)) to full"
-            } else {
-                subtitle = "\(info.percent)%"
-            }
-        } else {
-            if let mins = info.timeToEmptyMinutes {
-                subtitle = "\(info.percent)% · \(Battery.formatMinutes(mins)) left"
-            } else {
-                subtitle = "\(info.percent)%"
-            }
-        }
+        let detail = info.detailText
+        let subtitle = detail.isEmpty ? "\(info.percent)%" : "\(info.percent)% · \(detail)"
         let isFull = info.onAC && (info.percent >= target || info.isCharged)
+        let title: String = {
+            if info.onAC {
+                if isFull { return "Fully Charged" }
+                if info.isOptimizedHold { return "Charging On Hold" }
+                return "Charging"
+            }
+            return info.isLowPowerMode ? "Low Power Mode" : "On Battery"
+        }()
+        let tint: Color = info.isLowPowerMode ? UI.warning : (info.onAC ? UI.success : .white)
         let activity = LiveActivity(
             id: "battery.power",
             kind: .battery,
-            symbol: info.onAC ? "bolt.fill" : "battery.75percent",
-            title: info.onAC ? (isFull ? "Fully Charged" : "Charging") : "On Battery",
+            symbol: info.onAC ? (info.isOptimizedHold ? "powerplug.fill" : "bolt.fill") : "battery.75percent",
+            title: title,
             subtitle: subtitle,
             progress: Double(info.percent) / 100.0,
-            tint: info.onAC ? UI.success : .white,
-            duration: info.onAC ? 4.0 : 3.5
+            tint: tint,
+            duration: info.onAC ? 4.2 : 3.5
         )
         let chime: BatteryChimeKind? = (info.onAC && s.batteryChargerChimeEnabled) ? .chargerConnected : nil
         onEvent?(activity, chime)

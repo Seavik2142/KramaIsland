@@ -654,6 +654,7 @@ enum PrivacyPane {
     static let bluetooth = "com.apple.preference.security?Privacy_Bluetooth"
     static let automation = "com.apple.preference.security?Privacy_Automation"
     static let lockScreen = "com.apple.Lock-Screen-Settings.extension"
+    static let battery = "com.apple.Battery-Settings.extension"
 
     static func open(_ pane: String) {
         if let url = URL(string: "x-apple.systempreferences:\(pane)") { NSWorkspace.shared.open(url) }

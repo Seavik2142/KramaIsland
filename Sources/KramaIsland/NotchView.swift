@@ -727,28 +727,49 @@ struct BatteryBadge: View {
 
     var body: some View {
         let info = status.battery
-        let tint: Color = info.onAC ? UI.success
+        let lpmYellow = Color(red: 1.0, green: 0.80, blue: 0.0)
+        let tint: Color = info.isLowPowerMode ? lpmYellow
+            : info.onAC ? UI.success
             : info.percent <= 20 ? UI.danger
             : info.percent <= 30 ? UI.warning
             : .white.opacity(0.88)
-        HStack(spacing: 5) {
-            Image(systemName: Self.symbol(percent: info.percent, onAC: info.onAC))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(tint)
-            Text("\(info.percent)%")
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(info.percent <= 20 && !info.onAC ? UI.danger : .white.opacity(0.92))
+
+        Button {
+            PrivacyPane.open(PrivacyPane.battery)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: Self.symbol(percent: info.percent, onAC: info.onAC, isOptimizedHold: info.isOptimizedHold))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text("\(info.percent)%")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(info.percent <= 20 && !info.onAC ? UI.danger : .white.opacity(0.92))
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(UI.controlFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(info.isLowPowerMode ? lpmYellow.opacity(0.32) : UI.cardStroke, lineWidth: 0.75))
         }
-        .padding(.horizontal, 9)
-        .frame(height: 28)
-        .background(UI.controlFill, in: Capsule())
-        .overlay(Capsule().strokeBorder(UI.cardStroke, lineWidth: 0.75))
-        .help(info.onAC ? "Charging · \(info.percent)%" : "On battery · \(info.percent)%")
+        .buttonStyle(.plain)
+        .help(tooltip(for: info))
     }
 
-    static func symbol(percent: Int, onAC: Bool) -> String {
-        if onAC { return "battery.100percent.bolt" }
+    private func tooltip(for info: Battery.Info) -> String {
+        var parts = ["\(info.statusLabel) · \(info.percent)%"]
+        if !info.detailText.isEmpty { parts.append(info.detailText) }
+        if let maxCap = info.maxCapacityPercent {
+            if let cyc = info.cycleCount {
+                parts.append("Health \(maxCap)% (\(cyc) cycles)")
+            } else {
+                parts.append("Health \(maxCap)%")
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func symbol(percent: Int, onAC: Bool, isOptimizedHold: Bool = false) -> String {
+        if onAC { return isOptimizedHold ? "powerplug.fill" : "battery.100percent.bolt" }
         switch percent {
         case ..<10: return "battery.0percent"
         case ..<35: return "battery.25percent"

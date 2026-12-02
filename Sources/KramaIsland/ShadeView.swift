@@ -12,6 +12,7 @@ struct ShadeContent: View {
     @ObservedObject var clipboard: ClipboardHistory
     @ObservedObject var calendar: CalendarModule
     @ObservedObject var faceScan: FaceScanEngine
+    @ObservedObject var status: SystemStatus
     @State private var now = Date()
     @State private var copied: String?
     @State private var resizeHovering = false
@@ -24,6 +25,7 @@ struct ShadeContent: View {
         self.clipboard = state.clipboard
         self.calendar = state.calendar
         self.faceScan = state.faceScan
+        self.status = state.status
     }
 
     private var isPrivateLocked: Bool {
@@ -55,6 +57,9 @@ struct ShadeContent: View {
                             .transition(.opacity)
                     }
                     if settings.timerEnabled { TimerCard(engine: state.timer) }
+                    if settings.batteryAlertsEnabled, status.battery.hasInternalBattery {
+                        shadeBatteryCard
+                    }
                     if settings.calendarEnabled { CalendarRow(calendar: calendar) }
                     if let media = state.media {
                         ShadeMediaCard(media: media, controller: state.mediaController)
@@ -88,6 +93,82 @@ struct ShadeContent: View {
         .foregroundStyle(.white)
         .overlay(alignment: .bottomTrailing) { resizeGrip }
         .onReceive(clock) { now = $0 }
+    }
+
+    private var shadeBatteryCard: some View {
+        let info = status.battery
+        let lpmYellow = Color(red: 1.0, green: 0.80, blue: 0.0)
+        let accent: Color = info.isLowPowerMode ? lpmYellow
+            : info.onAC ? UI.success
+            : info.percent <= 20 ? UI.danger
+            : info.percent <= 30 ? UI.warning
+            : .white.opacity(0.90)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: BatteryBadge.symbol(percent: info.percent, onAC: info.onAC, isOptimizedHold: info.isOptimizedHold))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .frame(width: 28, height: 28)
+                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 6) {
+                        Text("\(info.percent)%")
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                        Text(info.statusLabel)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(info.isLowPowerMode ? lpmYellow : UI.secondaryText)
+                            .lineLimit(1)
+                    }
+                    if !info.detailText.isEmpty {
+                        Text(info.detailText)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(UI.tertiaryText)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                VStack(alignment: .trailing, spacing: 1.5) {
+                    if let maxCap = info.maxCapacityPercent {
+                        Text("\(maxCap)% Health")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(maxCap >= 80 ? UI.secondaryText : UI.warning)
+                    }
+                    if let cyc = info.cycleCount {
+                        Text("\(cyc) cycles")
+                            .font(.system(size: 10, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(UI.tertiaryText)
+                    }
+                }
+
+                IconButton(symbol: "chevron.right", size: 22, help: "Open macOS Battery Settings") {
+                    PrivacyPane.open(PrivacyPane.battery)
+                }
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.09))
+                    Capsule()
+                        .fill(accent)
+                        .frame(width: max(6, geo.size.width * CGFloat(min(max(info.percent, 0), 100)) / 100.0))
+                }
+            }
+            .frame(height: 3.5)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(UI.cardFill, in: RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
+                .strokeBorder(UI.cardEdge, lineWidth: 1)
+        )
     }
 
     private var facePrivacyGateCard: some View {
