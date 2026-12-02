@@ -406,7 +406,7 @@ struct FaceScanSettingsView: View {
             SettingToggleRow(
                 symbol: "touchid", tint: .pink,
                 title: "Touch ID & password fallback",
-                subtitle: "Allows native macOS Touch ID or password in low light",
+                subtitle: "Switches to macOS Touch ID or password after 3 failed Face Scan attempts",
                 isOn: $settings.faceScanTouchIDFallback
             )
         }
@@ -490,7 +490,7 @@ struct FaceScanSettingsView: View {
                 symbol: "exclamationmark.shield.fill", tint: .red,
                 title: "Auto-lock on unrecognized face",
                 subtitle: engine.isEnrolled
-                    ? "Locks macOS immediately if an unauthorized person fails verification"
+                    ? "Locks macOS after 3 failed attempts if an unauthorized person tries to unlock"
                     : "Set up Face Scan above to enable owner matching",
                 isOn: $settings.faceScanLockOnIntruder
             )

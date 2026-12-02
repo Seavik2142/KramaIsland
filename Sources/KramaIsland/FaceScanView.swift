@@ -94,6 +94,10 @@ struct FaceScanView: View {
                     Text("Locking MacBook…")
                         .font(.system(size: 9.5, weight: .medium, design: .rounded))
                         .foregroundStyle(Color.white.opacity(0.45))
+                } else if engine.scanAttempt < FaceScanEngine.maxScanAttempts {
+                    Text("Scanning again…")
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(0.45))
                 }
             }
 
@@ -103,7 +107,9 @@ struct FaceScanView: View {
                 .foregroundStyle(.orange)
 
         case .noFace:
-            Text("Face Not Found")
+            Text(engine.scanAttempt < FaceScanEngine.maxScanAttempts
+                 ? "Face Not Found (\(engine.scanAttempt)/\(FaceScanEngine.maxScanAttempts))"
+                 : "Face Not Found")
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .foregroundStyle(Color.white.opacity(0.55))
 
@@ -479,6 +485,11 @@ private struct PrivacyShieldOverlayView: View {
                                 return ("checkmark", emerald, "\(detail) · Unlocking")
                             case .notRecognized(let detail, _):
                                 return ("xmark", Color(red: 1.0, green: 0.34, blue: 0.30), detail)
+                            case .noFace:
+                                let label = engine.scanAttempt < FaceScanEngine.maxScanAttempts
+                                    ? "Face Not Found (\(engine.scanAttempt)/\(FaceScanEngine.maxScanAttempts)) · Retrying…"
+                                    : "Face Not Found · Use Touch ID or Password"
+                                return ("faceid", .orange, label)
                             case .multipleFaces(let count):
                                 return ("person.2.fill", .orange, "\(count) Faces Detected")
                             default:
