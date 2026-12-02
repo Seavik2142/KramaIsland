@@ -123,7 +123,7 @@ struct ShadeContent: View {
         .background(UI.cardFill, in: RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
-                .strokeBorder(UI.success.opacity(0.26), lineWidth: 1)
+                .strokeBorder(UI.cardEdge, lineWidth: 1)
         )
     }
 

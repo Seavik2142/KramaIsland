@@ -89,7 +89,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "Startup, global shortcut, interaction feel, and accent theme."
         case .mouseSound: return "Studio-crafted acoustic feedback for left and right clicks with independent tone control."
-        case .faceScan: return "On-device Apple Vision Face ID scan, Shade privacy unlock, and Away Auto-Lock."
+        case .faceScan: return "On-device biometric recognition, Privacy Shield, and hands-free MacBook unlock."
         case .modules: return "Choose which live activities and shade cards appear in the island."
         case .visibility: return "Quiet Mode, auto-hide rules, and multi-display placement."
         case .permissions: return "Control on-device privacy protections, macOS permissions, and local data."

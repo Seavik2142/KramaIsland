@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import SwiftUI
 import IOKit.pwr_mgt
 
@@ -120,6 +121,7 @@ final class AppSettings: ObservableObject {
     // Face Scan (MacBook Biometric Security — On-Device Apple Vision + Keychain)
     @Pref("faceScanEnabled", true) var faceScanEnabled: Bool
     @Pref("faceScanOnWake", true) var faceScanOnWake: Bool
+    @Pref("faceScanShieldOnSleep", true) var faceScanShieldOnSleep: Bool
     @Pref("faceScanSoundEnabled", true) var faceScanSoundEnabled: Bool
     @Pref("faceScanStrictness", "balanced") var faceScanStrictness: String
     @Pref("faceScanLivenessEnabled", true) var faceScanLivenessEnabled: Bool
@@ -129,6 +131,7 @@ final class AppSettings: ObservableObject {
     @Pref("faceScanPrivacyLock", false) var faceScanPrivacyLock: Bool
     @Pref("faceScanAwayAutoLock", false) var faceScanAwayAutoLock: Bool
     @Pref("faceScanAwayDelay", 60.0) var faceScanAwayDelay: Double
+    @Pref("faceScanAwayLockMode", "shield") var faceScanAwayLockMode: String
     @Pref("quickTogglesEnabled", true) var quickTogglesEnabled: Bool
     @Pref("windowSnapEnabled", true) var windowSnapEnabled: Bool
     @Pref("windowSnapShortcuts", true) var windowSnapShortcuts: Bool
@@ -442,8 +445,15 @@ enum QuickSystem {
         runAppleScript("tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode")
     }
 
-    /// Locks the screen (display sleep locks when "require password immediately" is on).
+    /// Immediately locks the MacBook screen (identical to Apple Menu ▸ Lock Screen / ⌃⌘Q),
+    /// with `pmset displaysleepnow` as a fallback.
     static func lockScreen() {
+        if let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY),
+           let sym = dlsym(handle, "SACLockScreenImmediate") {
+            typealias LockFn = @convention(c) () -> Void
+            unsafeBitCast(sym, to: LockFn.self)()
+            return
+        }
         run("/usr/bin/pmset", ["displaysleepnow"])
     }
     static func sleepMac() {
@@ -643,6 +653,7 @@ enum PrivacyPane {
     static let camera = "com.apple.preference.security?Privacy_Camera"
     static let bluetooth = "com.apple.preference.security?Privacy_Bluetooth"
     static let automation = "com.apple.preference.security?Privacy_Automation"
+    static let lockScreen = "com.apple.Lock-Screen-Settings.extension"
 
     static func open(_ pane: String) {
         if let url = URL(string: "x-apple.systempreferences:\(pane)") { NSWorkspace.shared.open(url) }
