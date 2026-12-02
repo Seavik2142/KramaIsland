@@ -399,6 +399,8 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     @Published private(set) var faceDetectedInFrame = false
     @Published private(set) var livenessPassed = false
     @Published private(set) var showTouchIDFallback = false
+    @Published private(set) var scanAttempt: Int = 1
+    static let maxScanAttempts = 3
 
     // Enrollment state
     @Published private(set) var isEnrolled = false
@@ -503,12 +505,14 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     // Live scan state (accessed on captureQueue / biometricQueue)
     private var scanVerifyInFlight = false
+    private var scanWarmupUntil: CFTimeInterval = 0
     private var mismatchCount = 0
     private var matchStreak = 0
     private var liveSampleBoxes: [CGRect] = []
     private var liveYaws: [Double] = []
     private var livePitches: [Double] = []
     private var activeTimeoutWork: DispatchWorkItem?
+    private var retryScanWork: DispatchWorkItem?
     private var touchIDRevealWork: DispatchWorkItem?
     private var dismissWork: DispatchWorkItem?
 
@@ -841,6 +845,10 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     /// Real macOS Touch ID / Apple Watch / Password fallback via LocalAuthentication.
     func authenticateWithTouchID(reason: String = "Unlock KramaIsland MacBook Security") {
+        DispatchQueue.main.async { [weak self] in
+            self?.retryScanWork?.cancel()
+            self?.retryScanWork = nil
+        }
         let ctx = LAContext()
         var authError: NSError?
         let policy: LAPolicy = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError)
@@ -852,8 +860,11 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 guard let self else { return }
                 if success {
                     self.stopCameraCapture()
+                    self.retryScanWork?.cancel()
+                    self.retryScanWork = nil
                     self.activeTimeoutWork?.cancel()
                     self.touchIDRevealWork?.cancel()
+                    self.scanAttempt = 1
                     self.isPrivacyUnlocked = true
                     self.dismissPrivacyShield()
                     self.scanProgress = 1.0
@@ -880,6 +891,9 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             if self.isEnrolling { return }
 
             self.activeReason = reason
+            self.scanAttempt = 1
+            self.retryScanWork?.cancel()
+            self.retryScanWork = nil
             self.dismissWork?.cancel()
             self.activeTimeoutWork?.cancel()
             self.touchIDRevealWork?.cancel()
@@ -914,6 +928,8 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     }
 
     private func cancelScanOnMain() {
+        retryScanWork?.cancel()
+        retryScanWork = nil
         activeTimeoutWork?.cancel()
         activeTimeoutWork = nil
         touchIDRevealWork?.cancel()
@@ -921,6 +937,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         dismissWork?.cancel()
         dismissWork = nil
         stopCameraCapture()
+        scanAttempt = 1
         if phase != .idle {
             phase = .idle
             faceOffset = .zero
@@ -1024,6 +1041,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     private func beginCameraScan(reason: FaceScanReason) {
         let now = Date()
+        let attempt = max(1, scanAttempt)
         scanStartedAt = now
         phaseStartedAt = now
         faceOffset = .zero
@@ -1031,12 +1049,21 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         scanProgress = 0.08
         livenessPassed = false
         showTouchIDFallback = false
-        let initialText = isEnrolled ? "Scanning Biometrics…" : "Scanning Face…"
+        let initialText: String = {
+            if attempt >= Self.maxScanAttempts {
+                return "Final Scan (\(attempt)/\(Self.maxScanAttempts))…"
+            } else if attempt > 1 {
+                return "Retrying (\(attempt)/\(Self.maxScanAttempts))…"
+            }
+            return isEnrolled ? "Scanning Face…" : "Scanning Face…"
+        }()
         phase = .scanning(statusText: initialText)
         onScanStateChanged?(true)
 
-        // Surface Touch ID fallback smoothly if camera scan takes > 2.2 s (e.g. dark room)
-        if AppSettings.shared.faceScanTouchIDFallback {
+        // Only reveal Touch ID fallback early during the 3rd (final) attempt if it takes > 2.4 s
+        touchIDRevealWork?.cancel()
+        touchIDRevealWork = nil
+        if AppSettings.shared.faceScanTouchIDFallback, attempt >= Self.maxScanAttempts {
             let reveal = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 if case .scanning = self.phase {
@@ -1044,13 +1071,15 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 }
             }
             touchIDRevealWork = reveal
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: reveal)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: reveal)
         }
 
         let gen = bumpSessionGeneration()
         captureQueue.async { [weak self] in
             guard let self, self.currentSessionGeneration() == gen else { return }
             self.scanVerifyInFlight = false
+            // Give MacBook Pro camera 0.45 s for cold auto-exposure before counting mismatch frames
+            self.scanWarmupUntil = CACurrentMediaTime() + 0.45
             self.mismatchCount = 0
             self.matchStreak = 0
             self.liveSampleBoxes.removeAll()
@@ -1073,7 +1102,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                     self?.finishScanWithNoFace()
                 }
                 self.activeTimeoutWork = timeout
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5.2, execute: timeout)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.8, execute: timeout)
             }
         }
     }
@@ -1523,8 +1552,10 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                         }
                     } else {
                         self.matchStreak = 0
+                        // Do not penalize early dark frames while the MacBook camera auto-exposure warms up.
+                        guard CACurrentMediaTime() >= self.scanWarmupUntil else { return }
                         self.mismatchCount += 1
-                        if self.mismatchCount >= 6 {
+                        if self.mismatchCount >= 8 {
                             self.stopSessionOnCaptureQueue()
                             self.finishScanNotRecognized(reason: reason)
                         }
@@ -1804,10 +1835,13 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private func finishScanVerified(detail: String, confidence: Int?, reason: FaceScanReason) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.retryScanWork?.cancel()
+            self.retryScanWork = nil
             self.activeTimeoutWork?.cancel()
             self.activeTimeoutWork = nil
             self.touchIDRevealWork?.cancel()
             self.touchIDRevealWork = nil
+            self.scanAttempt = 1
             self.showTouchIDFallback = false
             self.isPrivacyUnlocked = true
             self.scanProgress = 1.0
@@ -1831,29 +1865,65 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             self.activeTimeoutWork = nil
             self.touchIDRevealWork?.cancel()
             self.touchIDRevealWork = nil
+            self.retryScanWork?.cancel()
+            self.retryScanWork = nil
+
+            let attempt = self.scanAttempt
+            FaceScanSound.shared.play(.denied)
+            if AppSettings.shared.haptics {
+                NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            }
+
+            // Allow 3 full Face Scan attempts before switching to Touch ID / Password or locking macOS.
+            if attempt < Self.maxScanAttempts {
+                self.showTouchIDFallback = false
+                self.phaseStartedAt = Date()
+                self.phase = .notRecognized(
+                    detail: "Try Again (\(attempt)/\(Self.maxScanAttempts))",
+                    lockingMac: false
+                )
+                let retry = DispatchWorkItem { [weak self] in
+                    guard let self, !self.isScreenLocked, !self.isEnrolling else { return }
+                    self.scanAttempt = attempt + 1
+                    self.beginCameraScan(reason: reason)
+                }
+                self.retryScanWork = retry
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.95, execute: retry)
+                return
+            }
+
+            // All 3 Face Scan attempts failed -> escalate to macOS Lock or Touch ID / Password
             let shouldLockMac = AppSettings.shared.faceScanLockOnIntruder && self.isEnrolled && reason != .manual
-            self.showTouchIDFallback = AppSettings.shared.faceScanTouchIDFallback && !shouldLockMac
+            let allowTouchID = AppSettings.shared.faceScanTouchIDFallback && !shouldLockMac
+            self.showTouchIDFallback = allowTouchID
             self.phaseStartedAt = Date()
             self.phase = .notRecognized(
-                detail: shouldLockMac ? "Unauthorized · Locking" : "Not Recognized",
+                detail: shouldLockMac
+                    ? "Not Recognized (3/3)"
+                    : (allowTouchID ? "Use Touch ID / Password" : "Not Recognized (3/3)"),
                 lockingMac: shouldLockMac
             )
             self.appendAudit(
                 outcome: shouldLockMac ? .intruderLocked : .denied,
                 reason: reason.label,
-                detail: shouldLockMac ? "Unrecognized face — MacBook locked" : "Face did not match owner"
+                detail: shouldLockMac
+                    ? "3/3 failed scans — MacBook locked"
+                    : "Face did not match owner (3/3 attempts)"
             )
-            FaceScanSound.shared.play(.denied)
-            if AppSettings.shared.haptics {
-                NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            }
+
             if shouldLockMac {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.15) { [weak self] in
                     self?.cancelScan(immediate: true)
                     QuickSystem.lockScreen()
                 }
+            } else if allowTouchID && (reason == .unlockShield || reason == .unlockPrivacy) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                    guard let self, self.phase != .idle else { return }
+                    self.authenticateWithTouchID(reason: "Unlock MacBook after 3 failed Face Scan attempts")
+                }
+                self.scheduleDismiss(after: 4.0)
             } else {
-                self.scheduleDismiss(after: 2.2)
+                self.scheduleDismiss(after: 2.8)
             }
         }
     }
@@ -1861,10 +1931,13 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private func finishScanShoulderAlert(count: Int) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.retryScanWork?.cancel()
+            self.retryScanWork = nil
             self.activeTimeoutWork?.cancel()
             self.activeTimeoutWork = nil
             self.touchIDRevealWork?.cancel()
             self.touchIDRevealWork = nil
+            self.scanAttempt = 1
             self.phaseStartedAt = Date()
             self.phase = .multipleFaces(count: count)
             self.appendAudit(outcome: .shoulderAlert, reason: self.activeReason.label, detail: "\(count) faces detected near screen")
@@ -1880,11 +1953,39 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         stopCameraCapture()
         touchIDRevealWork?.cancel()
         touchIDRevealWork = nil
+        retryScanWork?.cancel()
+        retryScanWork = nil
         guard case .scanning = phase else { return }
+
+        let attempt = scanAttempt
+        let reason = activeReason
         phaseStartedAt = Date()
         phase = .noFace
-        showTouchIDFallback = AppSettings.shared.faceScanTouchIDFallback && isShieldActive
-        scheduleDismiss(after: isShieldActive ? 2.4 : 1.05)
+
+        // Retry up to 3 attempts on active unlock/manual scans before falling back to Touch ID / Password
+        if attempt < Self.maxScanAttempts {
+            showTouchIDFallback = false
+            let retry = DispatchWorkItem { [weak self] in
+                guard let self, !self.isScreenLocked, !self.isEnrolling else { return }
+                self.scanAttempt = attempt + 1
+                self.beginCameraScan(reason: reason)
+            }
+            retryScanWork = retry
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: retry)
+            return
+        }
+
+        let allowTouchID = AppSettings.shared.faceScanTouchIDFallback
+        showTouchIDFallback = allowTouchID
+        if allowTouchID && (isShieldActive || reason == .unlockPrivacy) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                guard let self, self.phase != .idle else { return }
+                self.authenticateWithTouchID(reason: "Unlock MacBook with Touch ID or Password")
+            }
+            scheduleDismiss(after: 3.5)
+        } else {
+            scheduleDismiss(after: isShieldActive ? 2.4 : 1.4)
+        }
     }
 
     private func scheduleDismiss(after seconds: TimeInterval) {
@@ -1892,6 +1993,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         let w = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lastShieldScanEndedAt = CACurrentMediaTime()
+            self.scanAttempt = 1
             self.phase = .idle
             self.faceOffset = .zero
             self.faceDetectedInFrame = false
