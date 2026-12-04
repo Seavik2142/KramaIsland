@@ -14,6 +14,11 @@ final class NotchPanel: NSPanel {
     private(set) var geometry: NotchGeometry
     private(set) var hiddenByPolicy = false
 
+    static let preferredLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
+    static let preferredCollectionBehavior: NSWindow.CollectionBehavior = [
+        .canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle,
+    ]
+
     private static let fixedWidth: CGFloat = IslandLayout.launcherWidth + 68
     private static let fixedHeight: CGFloat = 820
 
@@ -25,8 +30,8 @@ final class NotchPanel: NSPanel {
                    styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
 
-        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        level = Self.preferredLevel
+        collectionBehavior = Self.preferredCollectionBehavior
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -47,14 +52,15 @@ final class NotchPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     func show() {
-        reposition(to: geometry)
-        guard !hiddenByPolicy else { return }
-        orderFrontRegardless()
+        reposition(to: geometry, forceReorder: true)
     }
 
     /// Hidden over full-screen videos / full-screen apps / listed apps on THIS display only.
     func setHiddenByPolicy(_ hidden: Bool) {
-        guard hidden != hiddenByPolicy else { return }
+        guard hidden != hiddenByPolicy else {
+            if !hidden { ensureVisibleIfAllowed(forceReorder: false) }
+            return
+        }
         hiddenByPolicy = hidden
         if hidden {
             ignoresMouseEvents = true
@@ -65,15 +71,48 @@ final class NotchPanel: NSPanel {
             }
             orderOut(nil)
         } else {
-            reposition(to: geometry)
-            orderFrontRegardless()
+            reposition(to: geometry, forceReorder: true)
         }
     }
 
-    /// Called at launch, on display geometry changes, or when island size changes in Settings.
+    /// Re-asserts window level, Space attachment, opacity, and front ordering if macOS WindowServer
+    /// evicted or demoted the panel during long uptime, sleep/wake, lock/unlock, or Space switches.
+    func ensureVisibleIfAllowed(forceReorder: Bool = false) {
+        if hiddenByPolicy {
+            ignoresMouseEvents = true
+            if isVisible { orderOut(nil) }
+            return
+        }
+        if level != Self.preferredLevel { level = Self.preferredLevel }
+        if collectionBehavior != Self.preferredCollectionBehavior {
+            collectionBehavior = Self.preferredCollectionBehavior
+        }
+        if hidesOnDeactivate { hidesOnDeactivate = false }
+        if alphaValue < 0.99 { alphaValue = 1.0 }
+
+        let needsOrder = forceReorder || !isVisible || !isOnActiveSpace || screen?.displayID != displayID
+        guard needsOrder else { return }
+
+        if let liveScreen = NSScreen.screens.first(where: { $0.displayID == displayID }),
+           liveScreen.frame != geometry.screen.frame {
+            reposition(to: NotchGeometry(screen: liveScreen), forceReorder: true)
+            return
+        }
+        applyLayoutOrder()
+        contentView?.needsDisplay = true
+    }
+
+    /// Called at launch, on display geometry changes, wake recovery, or when island size changes in Settings.
     /// Never called on hover.
-    func reposition(to geo: NotchGeometry) {
+    func reposition(to geo: NotchGeometry, forceReorder: Bool = false) {
         geometry = geo
+        if level != Self.preferredLevel { level = Self.preferredLevel }
+        if collectionBehavior != Self.preferredCollectionBehavior {
+            collectionBehavior = Self.preferredCollectionBehavior
+        }
+        if hidesOnDeactivate { hidesOnDeactivate = false }
+        if alphaValue < 0.99 { alphaValue = 1.0 }
+
         let sf = geo.screen.frame
         let size = AppSettings.shared.sizeProfile(for: geo.screen)
         let maxBodyW = max(IslandLayout.launcherWidth, size.clampedWidth + 110)
@@ -83,8 +122,9 @@ final class NotchPanel: NSPanel {
                             y: sf.maxY - height,
                             width: width,
                             height: height)
-        if frame != target {
-            setFrame(target, display: false)
+        let frameChanged = frame != target
+        if frameChanged {
+            setFrame(target, display: true)
         }
         guard !hiddenByPolicy else { return }
         let layout = state.layout(for: displayID)
@@ -93,6 +133,9 @@ final class NotchPanel: NSPanel {
             NSApp.activate(ignoringOtherApps: true)
         } else {
             orderFrontRegardless()
+        }
+        if frameChanged || forceReorder {
+            contentView?.needsDisplay = true
         }
     }
 
@@ -172,6 +215,8 @@ final class NotchPanelManager {
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
     private var expandedGuardTimer: Timer?
+    private var healthWatchdogTimer: Timer?
+    private var deferredSyncWork: DispatchWorkItem?
     private var hoveredDisplayID: CGDirectDisplayID?
     // Zero-overhead drag pasteboard tracking: ZERO pasteboard IPC on normal mouse moves.
     // Captures baseline changeCount only on mouse-down/up so dragging a file near the notch
@@ -196,6 +241,7 @@ final class NotchPanelManager {
             .store(in: &cancellables)
 
         installPointerMonitors()
+        startHealthWatchdog()
     }
 
     deinit {
@@ -204,17 +250,32 @@ final class NotchPanelManager {
         if let m = globalClickMonitor { NSEvent.removeMonitor(m) }
         if let m = localClickMonitor { NSEvent.removeMonitor(m) }
         expandedGuardTimer?.invalidate()
+        healthWatchdogTimer?.invalidate()
+        deferredSyncWork?.cancel()
         for panel in panels.values { panel.orderOut(nil) }
     }
 
     func show() {
-        syncDisplays()
+        syncDisplays(forceReorder: true)
     }
 
     /// Reconciles active `NotchPanel` instances with `NotchGeometry.targetScreens` (handles
     /// multi-display hot-plug, display arrangement changes, Settings display picker, and size changes).
-    func syncDisplays() {
+    func syncDisplays(forceReorder: Bool = false) {
+        // During transient lid-close / display-sleep transitions macOS can momentarily report zero
+        // screens; never tear down panels blindly — retry cleanly once displays return.
+        guard !NSScreen.screens.isEmpty else {
+            scheduleDeferredSync()
+            return
+        }
+        deferredSyncWork?.cancel()
+        deferredSyncWork = nil
+
         let targets = NotchGeometry.targetScreens
+        guard !targets.isEmpty else {
+            scheduleDeferredSync()
+            return
+        }
         let targetIDs = targets.map(\.displayID)
         let targetSet = Set(targetIDs)
 
@@ -233,7 +294,7 @@ final class NotchPanelManager {
             let id = geo.displayID
             nextGeos[id] = geo
             if let existing = panels[id] {
-                existing.reposition(to: geo)
+                existing.reposition(to: geo, forceReorder: forceReorder)
             } else {
                 let panel = NotchPanel(state: state, geometry: geo)
                 panels[id] = panel
@@ -249,6 +310,114 @@ final class NotchPanelManager {
         }
         updateVolumePolicyFlag()
         syncPointerState(driveHover: false)
+    }
+
+    /// Self-heals panels after macOS sleep/wake, screen unlock, Space transitions, display reconfigs,
+    /// or prolonged uptime without losing state or recreating healthy views unnecessarily.
+    func recoverPanels(reason: String, forceReorder: Bool = true, resetInteraction: Bool = false) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.recoverPanels(reason: reason, forceReorder: forceReorder, resetInteraction: resetInteraction)
+            }
+            return
+        }
+        if resetInteraction {
+            wasDragging = false
+            dragHasShareableItems = false
+            cachedDragChangeCount = -1
+            baselineDragChangeCount = NSPasteboard(name: .drag).changeCount
+            if let prev = dragApproachDisplayID {
+                dragApproachDisplayID = nil
+                if state.isDragTargeted { state.setDragTargeted(false, on: prev) }
+            }
+            if let hovered = hoveredDisplayID {
+                hoveredDisplayID = nil
+                state.setHovering(false, on: hovered)
+            }
+        }
+        syncDisplays(forceReorder: forceReorder)
+        for panel in panels.values {
+            panel.ensureVisibleIfAllowed(forceReorder: forceReorder)
+        }
+        syncPointerState(driveHover: false)
+        if ProcessInfo.processInfo.environment["KRAMAISLAND_DEBUG"] != nil {
+            NSLog("KramaIsland: recovered %d panel(s) [%@]", panels.count, reason)
+        }
+    }
+
+    /// Verifies panels are present and visible without disturbing already-healthy windows.
+    func ensureVisibleIfNeeded() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.ensureVisibleIfNeeded() }
+            return
+        }
+        guard !NSScreen.screens.isEmpty else { return }
+        if panels.isEmpty {
+            syncDisplays(forceReorder: true)
+            return
+        }
+        for panel in panels.values {
+            panel.ensureVisibleIfAllowed(forceReorder: false)
+        }
+    }
+
+    private func scheduleDeferredSync() {
+        deferredSyncWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.syncDisplays(forceReorder: true)
+        }
+        deferredSyncWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: work)
+    }
+
+    /// Lightweight ~0% CPU periodic watchdog that catches silent WindowServer evictions, stale
+    /// display frames, or missing panels over multi-day MacBook uptime.
+    private func startHealthWatchdog() {
+        healthWatchdogTimer?.invalidate()
+        let t = Timer(timeInterval: 8.0, repeats: true) { [weak self] _ in
+            self?.runHealthCheck()
+        }
+        t.tolerance = 2.0
+        RunLoop.main.add(t, forMode: .common)
+        healthWatchdogTimer = t
+    }
+
+    private func runHealthCheck() {
+        let liveScreens = NSScreen.screens
+        guard !liveScreens.isEmpty else { return }
+
+        let targets = NotchGeometry.targetScreens
+        let targetIDs = Set(targets.map(\.displayID))
+        var needsSync = (Set(panels.keys) != targetIDs)
+
+        if !needsSync {
+            for screen in targets {
+                let id = screen.displayID
+                guard let panel = panels[id] else { needsSync = true; break }
+                if panel.geometry.screen.frame != screen.frame {
+                    needsSync = true
+                    break
+                }
+            }
+        }
+
+        if needsSync {
+            recoverPanels(reason: "watchdog-display-drift", forceReorder: true)
+            return
+        }
+
+        for (id, panel) in panels {
+            guard !panel.hiddenByPolicy else { continue }
+            guard CGDisplayIsAsleep(id) == 0 else { continue }
+            let healthy = panel.isVisible
+                && panel.isOnActiveSpace
+                && panel.level == NotchPanel.preferredLevel
+                && panel.alphaValue >= 0.99
+                && panel.screen?.displayID == id
+            if !healthy {
+                panel.ensureVisibleIfAllowed(forceReorder: true)
+            }
+        }
     }
 
     /// Updates per-display visibility (hiding ONLY displays that currently show a full-screen video/app).
@@ -377,7 +546,7 @@ final class NotchPanelManager {
 
         // In "Follow Cursor" mode, move the island automatically when the mouse enters another display.
         if AppSettings.shared.displayPreference == "cursor", !state.layout.isOpen {
-            let cursorID = NotchGeometry.activeCursorScreen.displayID
+            let cursorID = NotchGeometry.activeCursorDisplayID
             if panels[cursorID] == nil {
                 syncDisplays()
             }
@@ -388,10 +557,11 @@ final class NotchPanelManager {
     private func updateExpandedGuard(active: Bool) {
         if active {
             guard expandedGuardTimer == nil else { return }
-            let t = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                 self?.syncPointerState(driveHover: true)
             }
             t.tolerance = 0.05
+            RunLoop.main.add(t, forMode: .common)
             expandedGuardTimer = t
         } else {
             expandedGuardTimer?.invalidate()

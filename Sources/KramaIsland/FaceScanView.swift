@@ -427,6 +427,7 @@ final class FacePrivacyShieldController {
             }
             windows.append(w)
         }
+        NotificationCenter.default.post(name: .notchRecoverPanels, object: nil)
     }
 
     func hide() {
@@ -435,6 +436,7 @@ final class FacePrivacyShieldController {
             w.close()
         }
         windows.removeAll()
+        NotificationCenter.default.post(name: .notchRecoverPanels, object: nil)
     }
 }
 

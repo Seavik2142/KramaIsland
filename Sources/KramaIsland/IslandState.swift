@@ -63,7 +63,7 @@ final class IslandState: ObservableObject {
     /// Derived shape of the active island; panels query `layout(for:)` for per-display shapes.
     @Published private(set) var layout = IslandLayout()
     /// Which display currently owns interactive/expanded states (hover, shade, launcher, drag).
-    @Published var activeDisplayID: CGDirectDisplayID = NotchGeometry.activeCursorScreen.displayID {
+    @Published var activeDisplayID: CGDirectDisplayID = NotchGeometry.activeCursorDisplayID {
         didSet { if activeDisplayID != oldValue { refreshLayout() } }
     }
     /// Display IDs currently hosting a Dynamic Island panel.
@@ -102,7 +102,7 @@ final class IslandState: ObservableObject {
     /// picks the display under the cursor if visible, else activeDisplayID if visible, else any visible display.
     private var preferredAlertDisplayID: CGDirectDisplayID {
         let managed = managedDisplayIDs.isEmpty ? [activeDisplayID] : managedDisplayIDs
-        let cursorID = NotchGeometry.activeCursorScreen.displayID
+        let cursorID = NotchGeometry.activeCursorDisplayID
         if managed.contains(cursorID), !hiddenDisplayIDs.contains(cursorID) {
             return cursorID
         }
@@ -959,7 +959,7 @@ final class IslandState: ObservableObject {
         if let preferred, managed.isEmpty || managed.contains(preferred) {
             return preferred
         }
-        let cursorID = NotchGeometry.activeCursorScreen.displayID
+        let cursorID = NotchGeometry.activeCursorDisplayID
         if managed.isEmpty || (managed.contains(cursorID) && !hiddenDisplayIDs.contains(cursorID)) {
             return cursorID
         }

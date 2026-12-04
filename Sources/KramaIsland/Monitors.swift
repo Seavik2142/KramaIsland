@@ -808,9 +808,13 @@ final class VisibilityMonitor {
     var onHiddenDisplaysChange: ((Set<CGDirectDisplayID>) -> Void)?
     private var timer: Timer?
     private var lastHidden: Set<CGDirectDisplayID>?
-    private var observers: [Any] = []
+    private var workspaceObservers: [Any] = []
+    private var defaultObservers: [Any] = []
+    private var distributedObservers: [Any] = []
     private let evalQueue = DispatchQueue(label: "KramaIsland.visibility", qos: .utility)
     private var isEvaluating = false
+    private var evalStartedAt: CFTimeInterval = 0
+    private var evalGeneration: UInt64 = 0
     private var needsReevaluate = false
 
     private struct ScreenSnapshot {
@@ -820,8 +824,14 @@ final class VisibilityMonitor {
         let desktopReservesMenuBar: Bool
     }
 
+    private struct AppSnapshot {
+        let bundleID: String
+        let name: String
+    }
+
     private struct EvalInput {
         let screens: [ScreenSnapshot]
+        let regularApps: [pid_t: AppSnapshot]
         let frontPID: pid_t?
         let frontBundleID: String?
         let frontIsSelf: Bool
@@ -830,6 +840,24 @@ final class VisibilityMonitor {
         let hiddenAppIDs: Set<String>
         let activeMediaBundleID: String?
     }
+
+    /// System & utility overlay owners that can hold persistent transparent full-screen windows
+    /// (e.g. macOS Screenshot `screencaptureui` keeps a layer-24 full-screen window alive for hours
+    /// after a screenshot is taken) and must NEVER hide the Dynamic Island.
+    private static let ignoredOwnerNames: Set<String> = [
+        "Window Server", "WindowManager", "Dock", "Control Center", "Notification Center",
+        "Wallpaper", "Screenshot", "ScreenSaverEngine", "loginwindow", "Spotlight",
+        "CoreServicesUIAgent", "TextInputMenuAgent", "UniversalControl", "SystemUIServer",
+        "OSDUIHelper", "QuickLookUIService", "AirPlayUIAgent",
+    ]
+
+    private static let ignoredBundleIDs: Set<String> = [
+        "com.apple.screencaptureui", "com.apple.loginwindow", "com.apple.screensaver.engine",
+        "com.apple.spotlight", "com.apple.dock", "com.apple.windowmanager",
+        "com.apple.controlcenter", "com.apple.notificationcenterui", "com.apple.universalcontrol",
+        "com.apple.systemuiserver", "com.apple.coreservices.uiagent", "com.apple.osduihelper",
+        "com.apple.airplayuiagent",
+    ]
 
     /// Bundle ID prefixes / fragments treated as video & media players for "Videos & browsers only" mode.
     private static let videoAppHints: [String] = [
@@ -844,23 +872,35 @@ final class VisibilityMonitor {
 
     func start() {
         let ws = NSWorkspace.shared.notificationCenter
-        observers.append(ws.addObserver(
+        workspaceObservers.append(ws.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.evaluate() })
-        observers.append(ws.addObserver(
+        workspaceObservers.append(ws.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             // Re-check immediately and again after the macOS fullscreen Space animation settles.
             self?.evaluate()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self?.evaluate() }
         })
-        observers.append(NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.evaluate() })
+        workspaceObservers.append(ws.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.scheduleWakeReevaluation() })
+        workspaceObservers.append(ws.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.scheduleWakeReevaluation() })
 
-        // Gentle 1.2s background fallback poll (instant transitions are driven by Space & App events).
-        let t = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in self?.evaluate() }
+        defaultObservers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.forceReevaluate() })
+
+        distributedObservers.append(DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main
+        ) { [weak self] _ in self?.scheduleWakeReevaluation() })
+
+        // Gentle 1.2s background fallback poll on `.common` RunLoop mode so menu tracking never stalls it.
+        let t = Timer(timeInterval: 1.2, repeats: true) { [weak self] _ in self?.evaluate() }
         t.tolerance = 0.25
+        RunLoop.main.add(t, forMode: .common)
         timer = t
         evaluate()
     }
@@ -868,10 +908,25 @@ final class VisibilityMonitor {
     deinit {
         timer?.invalidate()
         let ws = NSWorkspace.shared.notificationCenter
-        for obs in observers {
-            ws.removeObserver(obs)
-            NotificationCenter.default.removeObserver(obs)
+        for obs in workspaceObservers { ws.removeObserver(obs) }
+        for obs in defaultObservers { NotificationCenter.default.removeObserver(obs) }
+        for obs in distributedObservers { DistributedNotificationCenter.default().removeObserver(obs) }
+    }
+
+    /// Clears cached visibility state and runs a fresh pass so panels always re-assert visibility after wake/unlock.
+    func forceReevaluate() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.forceReevaluate() }
+            return
         }
+        lastHidden = nil
+        evaluate()
+    }
+
+    private func scheduleWakeReevaluation() {
+        forceReevaluate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in self?.forceReevaluate() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.forceReevaluate() }
     }
 
     func evaluate() {
@@ -879,13 +934,20 @@ final class VisibilityMonitor {
             DispatchQueue.main.async { [weak self] in self?.evaluate() }
             return
         }
+        let now = CACurrentMediaTime()
         if isEvaluating {
-            needsReevaluate = true
-            return
+            if now - evalStartedAt < 4.5 {
+                needsReevaluate = true
+                return
+            }
+            // Safety recovery: never allow an unresponsive third-party AX IPC to wedge visibility permanently.
+            isEvaluating = false
         }
 
         let settings = AppSettings.shared
         let screens = NotchGeometry.targetScreens
+        guard !screens.isEmpty else { return }
+
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let snapshots: [ScreenSnapshot] = screens.map { screen in
             let geo = NotchGeometry(screen: screen)
@@ -899,12 +961,25 @@ final class VisibilityMonitor {
                 desktopReservesMenuBar: screen.visibleFrame.maxY < sf.maxY - 2
             )
         }
+
+        // Snapshot regular (user-facing) apps on the main thread — excludes accessory/background
+        // UI agents such as Screenshot (`com.apple.screencaptureui`), Spotlight, and overlay helpers.
+        var regularApps: [pid_t: AppSnapshot] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            guard !app.isTerminated, app.activationPolicy == .regular else { continue }
+            regularApps[app.processIdentifier] = AppSnapshot(
+                bundleID: (app.bundleIdentifier ?? "").lowercased(),
+                name: (app.localizedName ?? "").lowercased()
+            )
+        }
+
         let front = NSWorkspace.shared.frontmostApplication
         let activeMediaBundle = (IslandState.shared?.media?.isPlaying == true)
             ? IslandState.shared?.media?.player.bundleID.lowercased()
             : nil
         let input = EvalInput(
             screens: snapshots,
+            regularApps: regularApps,
             frontPID: front?.processIdentifier,
             frontBundleID: front?.bundleIdentifier,
             frontIsSelf: front == NSRunningApplication.current,
@@ -915,10 +990,13 @@ final class VisibilityMonitor {
         )
 
         isEvaluating = true
+        evalStartedAt = now
+        evalGeneration &+= 1
+        let generation = evalGeneration
         evalQueue.async { [weak self] in
             let hidden = Self.computeHiddenDisplays(input: input)
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, generation == self.evalGeneration else { return }
                 self.isEvaluating = false
                 if hidden != self.lastHidden {
                     self.lastHidden = hidden
@@ -945,7 +1023,12 @@ final class VisibilityMonitor {
 
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         for screen in input.screens {
-            if let fsApp = fullscreenApp(on: screen, windowList: list, frontPID: input.frontIsSelf ? nil : input.frontPID) {
+            if let fsApp = fullscreenApp(
+                on: screen,
+                windowList: list,
+                regularApps: input.regularApps,
+                frontPID: input.frontIsSelf ? nil : input.frontPID
+            ) {
                 if input.hideInFullscreenMode == "video" {
                     if isVideoOrMediaApp(fsApp, activeMediaBundleID: input.activeMediaBundleID) {
                         hidden.insert(screen.displayID)
@@ -958,9 +1041,9 @@ final class VisibilityMonitor {
         return hidden
     }
 
-    private static func isVideoOrMediaApp(_ app: NSRunningApplication, activeMediaBundleID: String?) -> Bool {
-        let bid = (app.bundleIdentifier ?? "").lowercased()
-        let name = (app.localizedName ?? "").lowercased()
+    private static func isVideoOrMediaApp(_ app: AppSnapshot, activeMediaBundleID: String?) -> Bool {
+        let bid = app.bundleID
+        let name = app.name
         if videoAppHints.contains(where: { bid.contains($0) }) { return true }
         if name.contains("video") || name.contains("player") || name.contains("youtube")
             || name.contains("netflix") || name.contains("tv") || name.contains("movie") {
@@ -972,23 +1055,26 @@ final class VisibilityMonitor {
         return false
     }
 
-    /// Detects whether ANY full-screen video or full-screen app is currently occupying `screen`.
-    /// Runs strictly off the main thread and avoids cross-process AX IPC unless a full-size candidate
-    /// window or missing Menu Bar actually exists on this display (zero system overhead at idle).
+    /// Detects whether ANY real full-screen video or full-screen regular app is currently occupying `screen`.
+    /// Runs strictly off the main thread, ignores invisible/accessory system overlays (such as macOS
+    /// Screenshot's persistent layer-24 window), and avoids cross-process AX IPC unless a real
+    /// full-size candidate or missing Menu Bar actually exists on this display.
     private static func fullscreenApp(
         on screen: ScreenSnapshot,
         windowList list: [[String: Any]],
+        regularApps: [pid_t: AppSnapshot],
         frontPID: pid_t?
-    ) -> NSRunningApplication? {
+    ) -> AppSnapshot? {
         let axScreen = screen.axScreen
         let notchH = screen.notchHeight
         let selfPID = ProcessInfo.processInfo.processIdentifier
 
-        // Check whether the macOS Menubar window (layer 24) is currently drawn on this display.
+        // Check whether the macOS Menubar window (layer 24/25) is currently drawn on this display.
         var hasVisibleMenuBar = false
         for w in list {
             let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
             guard layer == 24 || layer == 25 else { continue }
+            if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
             let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
             let name = (w[kCGWindowName as String] as? String) ?? ""
             guard owner == "Window Server" || name == "Menubar" else { continue }
@@ -1002,21 +1088,28 @@ final class VisibilityMonitor {
             }
         }
 
-        // Collect candidate large on-screen windows occupying this display.
+        let axTrusted = AXIsProcessTrusted()
+
+        // Collect candidate large visible windows owned by regular user applications on this display.
         var candidatePIDs: [pid_t] = []
         var seenPIDs = Set<pid_t>()
 
         for w in list {
             guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != selfPID else { continue }
+            if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
+            if let onscreen = w[kCGWindowIsOnscreen as String] as? Bool, !onscreen { continue }
+
             let layer = (w[kCGWindowLayer as String] as? Int) ?? -1
             guard layer >= 0, layer < 25 else { continue }
+            // Floating / overlay layers (> 0) from non-frontmost apps (e.g. screen-share borders or
+            // utility overlays) must never trigger full-screen hiding.
+            if layer > 0 && pid != frontPID { continue }
 
             let ownerName = (w[kCGWindowOwnerName as String] as? String) ?? ""
-            if ownerName == "Window Server" || ownerName == "WindowManager" || ownerName == "Dock"
-                || ownerName == "Control Center" || ownerName == "Notification Center"
-                || ownerName == "Wallpaper" {
-                continue
-            }
+            if ignoredOwnerNames.contains(ownerName) { continue }
+
+            guard let app = regularApps[pid] else { continue }
+            if !app.bundleID.isEmpty, ignoredBundleIDs.contains(app.bundleID) { continue }
 
             guard let bounds = w[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds) else { continue }
@@ -1027,14 +1120,23 @@ final class VisibilityMonitor {
 
             // Case 1: True edge-to-edge full-screen cover (including the menu bar strip at y = axScreen.minY).
             if rect.minY <= axScreen.minY + 4, rect.height >= axScreen.height - 6 {
-                if let app = NSRunningApplication(processIdentifier: pid) {
+                // Only treat as an unconditional borderless full-screen cover when the Menu Bar is
+                // actually hidden on this display (e.g. VLC/IINA/Keynote/games). When the Menu Bar is
+                // still visible (or auto-hidden on the desktop with AX trust), verify via AXFullScreen
+                // so maximized desktop windows and transparent overlays never falsely hide the island.
+                if !hasVisibleMenuBar && (screen.desktopReservesMenuBar || !axTrusted || (layer > 0 && pid == frontPID)) {
                     return app
                 }
+                if seenPIDs.insert(pid).inserted {
+                    candidatePIDs.append(pid)
+                }
+                continue
             }
 
             // Case 2: Notched full-screen window (starts right below the notch bezel and extends to
             // the bottom of the display, e.g. 1512 × 950 at y = 32 on a 14" MacBook Pro).
-            if rect.height >= axScreen.height - notchH - 12,
+            if layer == 0,
+               rect.height >= axScreen.height - notchH - 12,
                rect.maxY >= axScreen.maxY - 6 {
                 if seenPIDs.insert(pid).inserted {
                     candidatePIDs.append(pid)
@@ -1045,9 +1147,8 @@ final class VisibilityMonitor {
         // Fast zero-IPC exit: when Menu Bar is visible AND no full-size candidate exists, no AX IPC needed!
         guard !candidatePIDs.isEmpty || !hasVisibleMenuBar else { return nil }
 
-        let axTrusted = AXIsProcessTrusted()
         for pid in candidatePIDs {
-            guard let app = NSRunningApplication(processIdentifier: pid) else { continue }
+            guard let app = regularApps[pid] else { continue }
             if axTrusted, hasAXFullscreenWindow(pid: pid, on: axScreen) {
                 return app
             }
@@ -1056,9 +1157,9 @@ final class VisibilityMonitor {
             }
         }
 
-        // Only check the frontmost external app via AXFullScreen when the Menu Bar is hidden on this display.
+        // Only check the frontmost regular app via AXFullScreen when the Menu Bar is hidden on this display.
         if !hasVisibleMenuBar, axTrusted, let frontPID, !seenPIDs.contains(frontPID),
-           let front = NSRunningApplication(processIdentifier: frontPID),
+           let front = regularApps[frontPID],
            hasAXFullscreenWindow(pid: frontPID, on: axScreen) {
             return front
         }
@@ -1067,8 +1168,10 @@ final class VisibilityMonitor {
     }
 
     /// True when `pid` owns an `AXFullScreen == true` window positioned on `axScreen`.
+    /// Uses a strict 250 ms AX messaging timeout so an unresponsive app can never stall visibility checks.
     private static func hasAXFullscreenWindow(pid: pid_t, on axScreen: CGRect) -> Bool {
         let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.25)
         var windowsToCheck: [AXUIElement] = []
 
         var focusedRef: CFTypeRef?
@@ -1083,6 +1186,7 @@ final class VisibilityMonitor {
         }
 
         for win in windowsToCheck {
+            AXUIElementSetMessagingTimeout(win, 0.25)
             var fsRef: CFTypeRef?
             guard AXUIElementCopyAttributeValue(win, "AXFullScreen" as CFString, &fsRef) == .success,
                   let isFS = fsRef as? Bool, isFS else { continue }
