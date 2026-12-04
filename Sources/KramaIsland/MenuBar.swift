@@ -5,6 +5,7 @@ final class MenuBarController: NSObject {
     var openShade: (() -> Void)?
     var openLauncher: (() -> Void)?
     var openSettings: (() -> Void)?
+    var refreshIsland: (() -> Void)?
 
     private var item: NSStatusItem?
     private var cancellables = Set<AnyCancellable>()
@@ -103,6 +104,7 @@ final class MenuBarController: NSObject {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(withTitle: "Open Shade", action: #selector(shade), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Refresh Dynamic Island", action: #selector(refreshIslandAction), keyEquivalent: "").target = self
         let launcher = menu.addItem(withTitle: "Search Apps", action: #selector(launcherAction), keyEquivalent: "")
         launcher.target = self
         menu.addItem(withTitle: "Face Scan", action: #selector(runFaceScan), keyEquivalent: "").target = self
@@ -132,6 +134,7 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func shade() { openShade?() }
+    @objc private func refreshIslandAction() { refreshIsland?() }
     @objc private func launcherAction() { openLauncher?() }
     @objc private func runFaceScan() { IslandState.shared?.triggerFaceScan(reason: .manual) }
     @objc private func activatePrivacyShield() { FaceScanEngine.shared.activatePrivacyShield() }

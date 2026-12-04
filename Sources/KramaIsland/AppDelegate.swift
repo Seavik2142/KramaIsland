@@ -12,6 +12,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var localMonitor: Any?
     private var accessibilityPoll: Timer?
     private var lastSettingsSnapshot: SettingsSnapshot?
+    private var activityToken: NSObjectProtocol?
+    private var recoveryWorkItems: [DispatchWorkItem] = []
+    private var spaceRecoveryWork: DispatchWorkItem?
 
     private struct SettingsSnapshot: Equatable {
         let showMenuBarIcon: Bool
@@ -54,6 +57,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = KramaIslandInfoPlistMarker()   // keeps the embedded Info.plist linked in
         NSApp.applicationIconImage = BrandIcon.image
 
+        // Prevent macOS App Nap from throttling KramaIsland's timers and panel monitors during
+        // long multi-day sessions, while explicitly allowing normal Mac idle & display sleep.
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Keep KramaIsland Dynamic Island visible and responsive across displays"
+        )
+
         panels = NotchPanelManager(state: state)
         panels.show()
         state.start()
@@ -63,13 +73,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Updater.shared.startSchedule()   // launch + daily check against GitHub Releases (Settings ▸ Updates)
 
         // Menu bar icon
-        menuBar.openShade = { [weak self] in self?.state.openShade() }
-        menuBar.openLauncher = { [weak self] in self?.state.toggleLauncher() }
+        menuBar.openShade = { [weak self] in
+            self?.panels.ensureVisibleIfNeeded()
+            self?.state.openShade()
+        }
+        menuBar.openLauncher = { [weak self] in
+            self?.panels.ensureVisibleIfNeeded()
+            self?.state.toggleLauncher()
+        }
+        menuBar.refreshIsland = { [weak self] in
+            self?.recoverImmediately(reason: "menuBarRefresh", resetInteraction: true)
+        }
         menuBar.openSettings = { SettingsWindowController.shared.show() }
         menuBar.setVisible(AppSettings.shared.showMenuBarIcon)
 
         // Hotkey: CGEvent tap (swallows the key) when Accessibility allows, NSEvent monitors otherwise.
-        hotkey.onTrigger = { [weak self] in self?.state.toggleLauncher() }
+        hotkey.onTrigger = { [weak self] in
+            self?.panels.ensureVisibleIfNeeded()
+            self?.state.toggleLauncher()
+        }
         hotkey.extraHandler = { code, flags in WindowManager.shared.handleShortcut(keyCode: code, flags: flags) }
         installHotkey()
         state.setAccessibilityGranted(AXIsProcessTrusted())
@@ -83,9 +105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.rearmHotkeyIfNeeded() }
         }
-        accessibilityPoll = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+        let poll = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             self?.rearmHotkeyIfNeeded()
         }
+        poll.tolerance = 0.5
+        RunLoop.main.add(poll, forMode: .common)
+        accessibilityPoll = poll
         Permissions.calendarRequest = { [weak self] in self?.state.calendar.requestAccess() }
 
         // Hide per-display over full-screen videos / full-screen apps / listed apps.
@@ -137,8 +162,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            self?.panels.syncDisplays()
-            self?.visibility.evaluate()
+            self?.scheduleSystemRecovery(reason: "screenParams", resetInteraction: false)
+        }
+
+        // Recover panels reliably across sleep/wake, display wake, screen unlock, Space switches,
+        // and Privacy Shield dismissal so the Dynamic Island never disappears over long uptime.
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.scheduleSystemRecovery(reason: "systemWake", resetInteraction: true)
+        }
+        ws.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.scheduleSystemRecovery(reason: "screensWake", resetInteraction: true)
+        }
+        ws.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.scheduleSpaceRecovery()
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.scheduleSystemRecovery(reason: "screenUnlock", resetInteraction: true)
+        }
+        NotificationCenter.default.addObserver(
+            forName: .notchRecoverPanels,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.panels.recoverPanels(reason: "panelRecoveryNotification", forceReorder: true)
         }
 
         // KRAMAISLAND_PREVIEW=expanded|shade|launcher|banner|activity|settings opens the island (or the
@@ -191,6 +249,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
+        for item in recoveryWorkItems { item.cancel() }
+        recoveryWorkItems.removeAll()
+        spaceRecoveryWork?.cancel()
+    }
+
+    private func recoverImmediately(reason: String, resetInteraction: Bool) {
+        panels.recoverPanels(reason: reason, forceReorder: true, resetInteraction: resetInteraction)
+        visibility.forceReevaluate()
+    }
+
+    /// Runs recovery right away and follows up after macOS finishes settling displays & Spaces.
+    private func scheduleSystemRecovery(reason: String, resetInteraction: Bool) {
+        for item in recoveryWorkItems { item.cancel() }
+        recoveryWorkItems.removeAll()
+
+        recoverImmediately(reason: reason, resetInteraction: resetInteraction)
+
+        for delay in [0.85, 2.5] {
+            let work = DispatchWorkItem { [weak self] in
+                self?.recoverImmediately(reason: "\(reason)+\(delay)s", resetInteraction: false)
+            }
+            recoveryWorkItems.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func scheduleSpaceRecovery() {
+        spaceRecoveryWork?.cancel()
+        panels.recoverPanels(reason: "spaceChange", forceReorder: true)
+        let work = DispatchWorkItem { [weak self] in
+            self?.panels.recoverPanels(reason: "spaceChange+0.35s", forceReorder: true)
+        }
+        spaceRecoveryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     /// The CGEvent tap needs Accessibility. Re-run the install when the grant appears (tap replaces

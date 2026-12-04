@@ -6,6 +6,7 @@ import SwiftUI
 extension Notification.Name {
     static let notchHotkeyChanged = Notification.Name("KramaIsland.hotkeyChanged")
     static let notchModulesChanged = Notification.Name("KramaIsland.modulesChanged")
+    static let notchRecoverPanels = Notification.Name("KramaIsland.recoverPanels")
 }
 
 /// Which Settings pane is showing; shared so the menu bar, the island and the updater can pick one.

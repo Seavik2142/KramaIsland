@@ -2211,23 +2211,40 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     }
 
     private func loadProfile() {
-        if let data = FaceKeychainStore.load(),
-           let profile = try? NSKeyedUnarchiver.unarchivedObject(ofClass: StoredFaceProfile.self, from: data) {
-            enrolledProfile = profile
-            isEnrolled = true
-            storedInKeychain = true
-            enrolledDate = profile.enrolledAt
-            enrolledSampleCount = profile.observations.count
-            return
-        }
-        // Auto-migrate any legacy disk file into macOS Keychain cleanly
-        if let data = try? Data(contentsOf: Self.legacyStorageURL),
-           let profile = try? NSKeyedUnarchiver.unarchivedObject(ofClass: StoredFaceProfile.self, from: data) {
-            enrolledProfile = profile
-            isEnrolled = true
-            enrolledDate = profile.enrolledAt
-            enrolledSampleCount = profile.observations.count
-            storedInKeychain = saveProfile(profile)
+        // Load asynchronously off the main thread so a macOS Keychain ACL prompt or slow securityd
+        // response during startup can NEVER freeze the app or block Dynamic Island panels from appearing.
+        let legacyURL = Self.legacyStorageURL
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if let data = FaceKeychainStore.load(),
+               let profile = try? NSKeyedUnarchiver.unarchivedObject(ofClass: StoredFaceProfile.self, from: data) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.enrolledProfile == nil else { return }
+                    self.enrolledProfile = profile
+                    self.isEnrolled = true
+                    self.storedInKeychain = true
+                    self.enrolledDate = profile.enrolledAt
+                    self.enrolledSampleCount = profile.observations.count
+                    self.syncAwayGuard()
+                }
+                return
+            }
+            // Auto-migrate any legacy disk file into macOS Keychain cleanly
+            if let data = try? Data(contentsOf: legacyURL),
+               let profile = try? NSKeyedUnarchiver.unarchivedObject(ofClass: StoredFaceProfile.self, from: data) {
+                let migrated = FaceKeychainStore.save(data)
+                if migrated {
+                    try? FileManager.default.removeItem(at: legacyURL)
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.enrolledProfile == nil else { return }
+                    self.enrolledProfile = profile
+                    self.isEnrolled = true
+                    self.storedInKeychain = migrated
+                    self.enrolledDate = profile.enrolledAt
+                    self.enrolledSampleCount = profile.observations.count
+                    self.syncAwayGuard()
+                }
+            }
         }
     }
 

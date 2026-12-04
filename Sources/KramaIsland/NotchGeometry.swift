@@ -18,9 +18,18 @@ struct NotchGeometry: Equatable {
     /// Display currently containing the mouse pointer (falls back to main or first screen).
     static var activeCursorScreen: NSScreen {
         let screens = NSScreen.screens
-        guard !screens.isEmpty else { return NSScreen.main! }
+        if screens.isEmpty, let main = NSScreen.main { return main }
         let pt = NSEvent.mouseLocation
         return screens.first { $0.frame.contains(pt) } ?? NSScreen.main ?? screens[0]
+    }
+
+    /// Safe display ID under the cursor even during transient lid-close / display-sleep states
+    /// when `NSScreen.screens` can momentarily be empty.
+    static var activeCursorDisplayID: CGDirectDisplayID {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return NSScreen.main?.displayID ?? CGMainDisplayID() }
+        let pt = NSEvent.mouseLocation
+        return (screens.first { $0.frame.contains(pt) } ?? NSScreen.main ?? screens[0]).displayID
     }
 
     /// All displays that should host a Dynamic Island according to Settings ▸ Visibility ▸ Show island on.
