@@ -944,25 +944,28 @@ struct SettingsView: View {
                     Text(displayStatusSummary)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                Spacer(minLength: 4)
             }
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 ForEach(activeModes, id: \.0) { tag, label, symbol in
                     let selected = settings.displayPreference == tag
                     Button {
                         settings.displayPreference = tag
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Image(systemName: symbol)
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(.system(size: 10, weight: .medium))
                             Text(label)
                                 .font(.system(size: 11, weight: selected ? .semibold : .medium))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 5)
                         .padding(.vertical, 6)
                         .foregroundStyle(selected ? Color.white : Color.primary.opacity(0.80))
                         .background(
@@ -978,10 +981,11 @@ struct SettingsView: View {
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
             if screens.count > 1 {
-                HStack(spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
                     Text("Pin specific monitor:")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(screens.map(\.localizedName), id: \.self) { name in
@@ -990,6 +994,8 @@ struct SettingsView: View {
                                     settings.displayPreference = name
                                 }
                                 .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
                                 .foregroundStyle(selected ? Color.white : Color.primary.opacity(0.82))
@@ -1037,20 +1043,32 @@ struct SettingsView: View {
                 isOn: $settings.quietHidesEars
             )
             SettingDivider()
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text("Allow breakthroughs")
-                        .font(.system(size: 12.5, weight: .medium))
-                    Text("Critical alerts permitted to bypass Quiet Mode")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    Image(systemName: "bell.badge.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .frame(width: 28, height: 28)
+                        .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("Allow breakthroughs")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Critical alerts permitted to bypass Quiet Mode")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 8)
-                HStack(spacing: 6) {
+
+                HStack(spacing: 8) {
                     breakthroughChip(title: "Timer", symbol: "timer", isOn: $settings.quietAllowTimer)
                     breakthroughChip(title: "Low Battery", symbol: "battery.25percent", isOn: $settings.quietAllowLowBattery)
                     breakthroughChip(title: "Shortcuts", symbol: "sparkles", isOn: $settings.quietAllowCustom)
+                    Spacer(minLength: 0)
                 }
+                .padding(.leading, 40)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -1061,13 +1079,15 @@ struct SettingsView: View {
         Button {
             isOn.wrappedValue.toggle()
         } label: {
-            HStack(spacing: 4.5) {
+            HStack(spacing: 5) {
                 Image(systemName: symbol)
                     .font(.system(size: 10, weight: .semibold))
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .foregroundStyle(isOn.wrappedValue ? Color.accentColor : Color.secondary)
             .background(
@@ -1100,24 +1120,40 @@ struct SettingsView: View {
                     subtitle: "Hide on every full-screen Space or only videos and browsers"
                 ) {
                     Picker("", selection: $settings.hideInFullscreenMode) {
-                        Text("All Full-Screen").tag("all")
+                        Text("All Apps").tag("all")
                         Text("Videos Only").tag("video")
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 204)
+                    .frame(width: 196)
                 }
             }
             SettingDivider()
-            SettingRow(
-                symbol: "app.dashed", tint: .secondary,
-                title: "Hidden apps",
-                subtitle: "Comma-separated bundle IDs where KramaIsland stays hidden"
-            ) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 12) {
+                    Image(systemName: "app.dashed")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("Hidden apps")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Comma-separated bundle IDs where KramaIsland stays hidden")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
                 TextField("com.apple.keynote, com.company.game", text: $settings.hiddenApps)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 210)
+                    .font(.system(size: 12))
+                    .padding(.leading, 40)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
         }
     }
 
@@ -1129,7 +1165,7 @@ struct SettingsView: View {
             let w = Int(s.frame.width), h = Int(s.frame.height)
             let kind = s.safeAreaInsets.top > 0 ? "Notch" : "External"
             return "\(s.localizedName) · \(w)×\(h) · \(kind)"
-        }.joined(separator: "  |  ")
+        }.joined(separator: "\n")
     }
 
     // MARK: - Privacy & Permissions
@@ -2071,11 +2107,13 @@ struct SettingRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(title)
                     .font(.system(size: 12.5, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .layoutPriority(1)
             Spacer(minLength: 10)
             trailing()
         }

@@ -40,7 +40,7 @@ struct FaceScanView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "touchid")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("Touch ID")
+                            Text("Touch ID / Password")
                                 .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         }
                         .foregroundStyle(.white.opacity(0.92))
@@ -399,8 +399,14 @@ final class FacePrivacyShieldController {
     private var windows: [NSWindow] = []
 
     func show(engine: FaceScanEngine) {
-        hide()
         let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        for w in windows {
+            w.orderOut(nil)
+            w.close()
+        }
+        windows.removeAll()
+
         let primaryID = screens.first?.displayID
         for screen in screens {
             let w = NSWindow(
@@ -526,7 +532,7 @@ private struct PrivacyShieldOverlayView: View {
                                 engine.startScan(reason: .unlockShield)
                             }
                             shieldBarDivider
-                            shieldBarButton(title: "Touch ID", symbol: "touchid", emphasized: false) {
+                            shieldBarButton(title: "Touch ID / Password", symbol: "touchid", emphasized: false) {
                                 engine.authenticateWithTouchID(reason: "Unlock MacBook Privacy Shield")
                             }
                             shieldBarDivider

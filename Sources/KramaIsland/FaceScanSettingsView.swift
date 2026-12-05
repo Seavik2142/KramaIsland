@@ -51,6 +51,31 @@ struct FaceScanSettingsView: View {
         )
     }
 
+    /// Password-gated binding so disabling Face Scan or critical lock protections while a face is
+    /// enrolled requires verifying the MacBook login password first.
+    private func protectedToggleBinding(
+        for keyPath: ReferenceWritableKeyPath<AppSettings, Bool>,
+        disableReason: String,
+        requireWhenEnrolledOnly: Bool = true
+    ) -> Binding<Bool> {
+        Binding(
+            get: { settings[keyPath: keyPath] },
+            set: { nextValue in
+                let currentlyOn = settings[keyPath: keyPath]
+                guard currentlyOn != nextValue else { return }
+                let needsAuth = !nextValue && (!requireWhenEnrolledOnly || engine.isEnrolled)
+                if needsAuth {
+                    engine.verifyMacBookPassword(reason: disableReason) { ok, _ in
+                        guard ok else { return }
+                        settings[keyPath: keyPath] = false
+                    }
+                } else {
+                    settings[keyPath: keyPath] = nextValue
+                }
+            }
+        )
+    }
+
     private var ownerSummaryCard: some View {
         HStack(alignment: .center, spacing: 18) {
             ownerDialEmblem
@@ -71,10 +96,17 @@ struct FaceScanSettingsView: View {
 
                     Spacer(minLength: 8)
 
-                    Toggle("", isOn: $settings.faceScanEnabled)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                    Toggle(
+                        "",
+                        isOn: protectedToggleBinding(
+                            for: \.faceScanEnabled,
+                            disableReason: "turn off MacBook Face Scan protection"
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(engine.isAuthenticatingPassword)
                 }
 
                 Text(ownerCaptionText)
@@ -83,18 +115,44 @@ struct FaceScanSettingsView: View {
                     .lineSpacing(1.5)
                     .fixedSize(horizontal: false, vertical: true)
 
+                if !engine.passwordAuthNotice.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(engine.passwordAuthNotice)
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(.orange)
+                    .transition(.opacity)
+                }
+
                 HStack(spacing: 8) {
-                    Button(engine.isEnrolled ? "Update Face" : "Set Up Face Scan") {
-                        engine.startEnrollment()
+                    Button {
+                        engine.startEnrollmentWithPasswordVerification()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if engine.isAuthenticatingPassword {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("Verifying Password…")
+                            } else {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(engine.isEnrolled ? "Update Face" : "Set Up Face Scan")
+                            }
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
+                    .disabled(engine.isAuthenticatingPassword)
                     .onHover { MouseSoundController.shared.setPreviewHover($0) }
+                    .help("Verifies your MacBook password before starting Face Scan setup")
 
                     Button("Test Scan") {
                         engine.startScan(reason: .manual)
                     }
                     .controlSize(.regular)
+                    .disabled(engine.isAuthenticatingPassword)
                     .onHover { MouseSoundController.shared.setPreviewHover($0) }
                     .help("Run a live Face Scan under your notch")
 
@@ -110,12 +168,13 @@ struct FaceScanSettingsView: View {
 
                     if engine.isEnrolled {
                         Button("Reset") {
-                            engine.resetEnrolledFace()
+                            engine.resetEnrolledFaceWithPasswordVerification()
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .help("Remove enrolled biometrics from macOS Keychain")
+                        .disabled(engine.isAuthenticatingPassword)
+                        .help("Verify MacBook password to erase enrolled biometrics from Keychain")
                     }
                 }
                 .padding(.top, 4)
@@ -148,9 +207,9 @@ struct FaceScanSettingsView: View {
         }
         if engine.isEnrolled {
             let store = engine.storedInKeychain ? "Keychain encrypted" : "On-device"
-            return "\(engine.ownerDisplayName) · \(engine.enrolledSampleCount) angles · \(store) · Zero photos stored"
+            return "\(engine.ownerDisplayName) · \(engine.enrolledSampleCount) angles · \(store) · MacBook password protected"
         }
-        return "Enroll \(engine.ownerDisplayName) using your MacBook camera for on-device recognition and hands-free unlock."
+        return "Verify your MacBook password to enroll \(engine.ownerDisplayName) for sleep, lid-open, and wake Face Scan."
     }
 
     private var ownerCaptionColor: Color {
@@ -379,34 +438,55 @@ struct FaceScanSettingsView: View {
     private var unlockWakeSection: some View {
         SettingSection("Unlock & Wake") {
             SettingRow(
-                symbol: "moon.fill", tint: .indigo,
-                title: "Face-unlock on sleep & wake",
-                subtitle: "Shields displays on sleep and unlocks hands-free with Face Scan on wake"
+                symbol: "laptopcomputer", tint: .indigo,
+                title: "Face-unlock on sleep, wake & lid open",
+                subtitle: "Shields displays on sleep or lid close and unlocks hands-free with Face Scan when opened"
             ) {
                 HStack(spacing: 8) {
                     Button("Lock Screen…") {
                         PrivacyPane.open(PrivacyPane.lockScreen)
                     }
                     .controlSize(.small)
-                    .help("Set macOS password delay ≥ 1 min for password-free wake unlock")
-                    Toggle("", isOn: $settings.faceScanShieldOnSleep)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                    .help("Set macOS password delay to 1 min+ for hands-free Face Scan right when you open your lid")
+                    Toggle(
+                        "",
+                        isOn: protectedToggleBinding(
+                            for: \.faceScanShieldOnSleep,
+                            disableReason: "turn off Sleep & Lid-Open Face Scan"
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(engine.isAuthenticatingPassword)
                 }
+            }
+            if settings.faceScanShieldOnSleep {
+                HStack(spacing: 7) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text("For hands-free Face Scan right when lifting your lid, set macOS Lock Screen password delay to 5 min+.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
             }
             SettingDivider()
             SettingToggleRow(
                 symbol: "lock.open.fill", tint: .blue,
                 title: "Verify after macOS unlock",
-                subtitle: "Confirms owner identity after Touch ID or password unlock",
+                subtitle: "Runs Face Scan immediately after waking or unlocking the macOS Lock Screen",
                 isOn: $settings.faceScanOnWake
             )
             SettingDivider()
             SettingToggleRow(
                 symbol: "touchid", tint: .pink,
-                title: "Touch ID & password fallback",
-                subtitle: "Switches to macOS Touch ID or password after 3 failed Face Scan attempts",
+                title: "Touch ID & MacBook password fallback",
+                subtitle: "Offers Touch ID or MacBook password after 3 failed Face Scan attempts",
                 isOn: $settings.faceScanTouchIDFallback
             )
         }
@@ -479,10 +559,17 @@ struct FaceScanSettingsView: View {
                         Button("Lock") { engine.lockPrivacyNow() }
                             .controlSize(.small)
                     }
-                    Toggle("", isOn: $settings.faceScanPrivacyLock)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                    Toggle(
+                        "",
+                        isOn: protectedToggleBinding(
+                            for: \.faceScanPrivacyLock,
+                            disableReason: "turn off Shade privacy protection"
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(engine.isAuthenticatingPassword)
                 }
             }
             SettingDivider()
@@ -492,7 +579,10 @@ struct FaceScanSettingsView: View {
                 subtitle: engine.isEnrolled
                     ? "Locks macOS after 3 failed attempts if an unauthorized person tries to unlock"
                     : "Set up Face Scan above to enable owner matching",
-                isOn: $settings.faceScanLockOnIntruder
+                isOn: protectedToggleBinding(
+                    for: \.faceScanLockOnIntruder,
+                    disableReason: "turn off Intruder Auto-Lock"
+                )
             )
             SettingDivider()
             SettingToggleRow(
