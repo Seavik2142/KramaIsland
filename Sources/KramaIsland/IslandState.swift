@@ -282,6 +282,9 @@ final class IslandState: ObservableObject {
         }
         faceScan.onScanStateChanged = { [weak self] active in
             guard let self else { return }
+            if active {
+                NotificationCenter.default.post(name: .notchRecoverPanels, object: nil)
+            }
             withAnimation(Motion.spring) {
                 if active {
                     self.isShadeOpen = false

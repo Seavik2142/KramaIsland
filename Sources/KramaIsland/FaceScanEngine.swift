@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import CoreGraphics
 import Foundation
+import IOKit
 import LocalAuthentication
 import Security
 import VideoToolbox
@@ -420,6 +421,8 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     @Published private(set) var cameraPermissionDenied = false
     @Published private(set) var activeCameraName = ""
     @Published private(set) var enrollPreviewSession: AVCaptureSession?
+    @Published private(set) var isAuthenticatingPassword = false
+    @Published private(set) var passwordAuthNotice = ""
 
     var ownerDisplayName: String {
         let full = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -513,18 +516,30 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private var livePitches: [Double] = []
     private var activeTimeoutWork: DispatchWorkItem?
     private var retryScanWork: DispatchWorkItem?
+    private var cameraWakeRetryWork: DispatchWorkItem?
+    private var cameraWakeRetriesRemaining: Int = 0
     private var touchIDRevealWork: DispatchWorkItem?
     private var dismissWork: DispatchWorkItem?
 
-    // Wake / sleep / unlock, Shield Auto-Return & Away Guard timers
+    // Wake / sleep / lid-open / unlock, Shield Auto-Return & Away Guard timers
     private var willSleepObserver: NSObjectProtocol?
     private var screensSleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var screensWakeObserver: NSObjectProtocol?
+    private var sessionActiveObserver: NSObjectProtocol?
+    private var screenParamsObserver: NSObjectProtocol?
+    private var cameraInterruptedObserver: NSObjectProtocol?
     private var unlockObserver: NSObjectProtocol?
     private var lockObserver: NSObjectProtocol?
+    private var lidNotifyPort: IONotificationPortRef?
+    private var lidInterestObject: io_object_t = IO_OBJECT_NULL
+    private var lastObservedLidClosed = false
+    private var pendingWakeScan = false
+    private var wakeSettleWork: DispatchWorkItem?
+    private var lockReleasePollTimer: Timer?
+    private var lockReleasePollStartedAt: CFTimeInterval = 0
     private var lastAutoScanAt: CFTimeInterval = 0
-    private var lastSleepWakeAt: CFTimeInterval = 0
+    private var lastWakeScanStartedAt: CFTimeInterval = 0
     private var awayPollTimer: Timer?
     private var awayLastPresenceAt: CFTimeInterval?
     private var awayMissingSince: CFTimeInterval?
@@ -568,9 +583,47 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         loadProfile()
     }
 
-    // MARK: - Lifecycle & System Sleep/Wake/Unlock Hooks
+    // MARK: - Kernel Lock, Display & Lid Hardware Ground Truth
+
+    /// Queries WindowServer's live session dictionary directly so `isScreenLocked` can never drift
+    /// out of sync if macOS drops or reorders distributed lock/unlock notifications during deep sleep.
+    private static func isSystemScreenLockedNow() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool { return locked }
+        if let lockedNum = dict["CGSSessionScreenIsLocked"] as? NSNumber { return lockedNum.boolValue }
+        if let onConsole = dict["kCGSSessionOnConsoleKey"] as? Bool, !onConsole { return true }
+        return false
+    }
+
+    /// Reads the MacBook's physical lid sensor (`AppleClamshellState`) directly from `IOPMrootDomain`.
+    private static func isLidClosedNow() -> Bool {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard service != IO_OBJECT_NULL else { return false }
+        defer { IOObjectRelease(service) }
+        guard let prop = IORegistryEntryCreateCFProperty(
+            service,
+            "AppleClamshellState" as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() else {
+            return false
+        }
+        return (prop as? Bool) ?? ((prop as? NSNumber)?.boolValue ?? false)
+    }
+
+    /// True when every connected display is currently powered off / asleep (e.g. during DarkWake / Power Nap).
+    private static func areAllDisplaysAsleepNow() -> Bool {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return true }
+        return screens.allSatisfy { CGDisplayIsAsleep($0.displayID) != 0 }
+    }
+
+    // MARK: - Lifecycle & System Sleep / Lid / Wake / Unlock Hooks
 
     func startObservers() {
+        isScreenLocked = Self.isSystemScreenLockedNow()
+        lastObservedLidClosed = Self.isLidClosedNow()
+
         let wsCenter = NSWorkspace.shared.notificationCenter
         if willSleepObserver == nil {
             willSleepObserver = wsCenter.addObserver(
@@ -578,7 +631,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.handleSystemSleep()
+                self?.handleSleepOrLidClose(source: .systemSleep)
             }
         }
         if screensSleepObserver == nil {
@@ -587,7 +640,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.handleSystemSleep()
+                self?.handleSleepOrLidClose(source: .displaySleep)
             }
         }
         if wakeObserver == nil {
@@ -596,7 +649,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.handleSystemWake(delay: 0.90)
+                self?.handleWakeOrLidOpen(source: .systemWake)
             }
         }
         if screensWakeObserver == nil {
@@ -605,7 +658,39 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.handleSystemWake(delay: 0.60)
+                self?.handleWakeOrLidOpen(source: .displayWake)
+            }
+        }
+        if sessionActiveObserver == nil {
+            sessionActiveObserver = wsCenter.addObserver(
+                forName: NSWorkspace.sessionDidBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleScreenUnlocked()
+            }
+        }
+        if screenParamsObserver == nil {
+            screenParamsObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.checkLidStateTransition()
+                // Keep Privacy Shield windows fitted to newly woken / reconfigured displays.
+                if self.isShieldActive && !Self.isSystemScreenLockedNow() && !NSScreen.screens.isEmpty {
+                    FacePrivacyShieldController.shared.show(engine: self)
+                }
+            }
+        }
+        if cameraInterruptedObserver == nil {
+            cameraInterruptedObserver = NotificationCenter.default.addObserver(
+                forName: AVCaptureSession.wasInterruptedNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleCameraSessionInterrupted()
             }
         }
         if unlockObserver == nil {
@@ -614,10 +699,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.isScreenLocked = false
-                self?.awayLastPresenceAt = CACurrentMediaTime()
-                self?.awayMissingSince = nil
-                self?.handleSystemUnlockScan(delay: 0.42)
+                self?.handleScreenUnlocked()
             }
         }
         if lockObserver == nil {
@@ -629,7 +711,75 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                 self?.handleScreenLocked()
             }
         }
+
+        installLidHardwareObserver()
         syncAwayGuard()
+    }
+
+    private func installLidHardwareObserver() {
+        guard lidNotifyPort == nil else { return }
+        let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard rootDomain != IO_OBJECT_NULL else { return }
+        defer { IOObjectRelease(rootDomain) }
+
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        let runLoopSource = IONotificationPortGetRunLoopSource(port).takeUnretainedValue()
+        CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+
+        let callback: IOServiceInterestCallback = { refcon, _, _, _ in
+            guard let refcon else { return }
+            let engine = Unmanaged<FaceScanEngine>.fromOpaque(refcon).takeUnretainedValue()
+            DispatchQueue.main.async {
+                engine.checkLidStateTransition()
+            }
+        }
+
+        var interest: io_object_t = IO_OBJECT_NULL
+        let kr = IOServiceAddInterestNotification(
+            port,
+            rootDomain,
+            kIOGeneralInterest,
+            callback,
+            Unmanaged.passUnretained(self).toOpaque(),
+            &interest
+        )
+        if kr == KERN_SUCCESS {
+            lidNotifyPort = port
+            lidInterestObject = interest
+        } else {
+            IONotificationPortDestroy(port)
+        }
+    }
+
+    private func checkLidStateTransition() {
+        let closed = Self.isLidClosedNow()
+        guard closed != lastObservedLidClosed else { return }
+        lastObservedLidClosed = closed
+        if closed {
+            handleSleepOrLidClose(source: .lidClosed)
+        } else {
+            handleWakeOrLidOpen(source: .lidOpen)
+        }
+    }
+
+    private enum SleepCloseSource {
+        case systemSleep
+        case displaySleep
+        case lidClosed
+    }
+
+    private enum WakeOpenSource {
+        case systemWake
+        case displayWake
+        case lidOpen
+
+        var settleDelay: TimeInterval {
+            switch self {
+            case .displayWake: return 0.45
+            case .systemWake:  return 0.85
+            case .lidOpen:     return 0.90
+            }
+        }
     }
 
     func syncAwayGuard() {
@@ -652,71 +802,243 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     private func handleScreenLocked() {
         isScreenLocked = true
+        wakeSettleWork?.cancel()
+        wakeSettleWork = nil
         cancelScan(immediate: true)
         cancelAwayCountdown()
         // If macOS's native Lock Screen took over, dismiss KramaIsland's overlay so the user
-        // is never double-locked after unlocking macOS with Touch ID / password.
+        // is never double-locked after unlocking macOS with Touch ID / password, while arming
+        // `pendingWakeScan` so Face Scan runs immediately once macOS unlocks.
+        let s = AppSettings.shared
+        if s.faceScanEnabled && (s.faceScanOnWake || s.faceScanShieldOnSleep) {
+            pendingWakeScan = true
+        }
         if isShieldActive {
             dismissPrivacyShield()
         }
         awayMissingSince = nil
         awayLastPresenceAt = nil
         awayProbeInFlight = false
-        if AppSettings.shared.faceScanPrivacyLock {
+        if s.faceScanPrivacyLock {
             isPrivacyUnlocked = false
         }
     }
 
-    private func handleSystemSleep() {
+    private func handleScreenUnlocked() {
+        guard !Self.isSystemScreenLockedNow() else { return }
+        stopLockReleaseWatcher()
+        isScreenLocked = false
+        awayLastPresenceAt = CACurrentMediaTime()
+        awayMissingSince = nil
+        let shouldScan = pendingWakeScan || AppSettings.shared.faceScanOnWake
+        pendingWakeScan = false
+        guard shouldScan else { return }
+        handleSystemUnlockScan(delay: 0.45)
+    }
+
+    private func handleSleepOrLidClose(source: SleepCloseSource) {
         let s = AppSettings.shared
+        wakeSettleWork?.cancel()
+        wakeSettleWork = nil
         cancelScan(immediate: true)
         if isEnrolling { cancelEnrollment() }
         cancelAwayCountdown()
         stopShieldAutoReturnWatchers()
-        guard s.faceScanEnabled, s.faceScanShieldOnSleep, !isScreenLocked else { return }
-        // Raise the full-screen frosted Privacy Shield right before sleep (camera stays off while asleep).
-        if !isShieldActive {
-            activatePrivacyShield(autoScan: false, enableAutoReturn: false)
+
+        isScreenLocked = Self.isSystemScreenLockedNow()
+        guard s.faceScanEnabled else { return }
+        if s.faceScanShieldOnSleep || s.faceScanOnWake {
+            pendingWakeScan = true
+        }
+        if s.faceScanPrivacyLock {
+            isPrivacyUnlocked = false
+        }
+
+        // Raise the frosted Privacy Shield ahead of sleep / lid close when macOS hasn't locked
+        // the screen itself (camera remains completely off while asleep).
+        if s.faceScanShieldOnSleep && !isScreenLocked && source != .lidClosed {
+            if !isShieldActive {
+                activatePrivacyShield(autoScan: false, enableAutoReturn: false)
+            }
         }
     }
 
-    private func handleSystemWake(delay: TimeInterval) {
+    private func handleWakeOrLidOpen(source: WakeOpenSource) {
         let s = AppSettings.shared
         guard s.faceScanEnabled else { return }
-        let now = CACurrentMediaTime()
-        guard (now - lastSleepWakeAt) > 2.2 else { return }
-        lastSleepWakeAt = now
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self else { return }
-            let s = AppSettings.shared
-            guard s.faceScanEnabled, !self.isScreenLocked else { return }
+        // Reconcile ground-truth lock, lid, and display sleep state directly with macOS.
+        let lockedNow = Self.isSystemScreenLockedNow()
+        isScreenLocked = lockedNow
+        let lidClosedNow = Self.isLidClosedNow()
+        lastObservedLidClosed = lidClosedNow
 
-            if self.isShieldActive || s.faceScanShieldOnSleep {
-                if !self.isShieldActive {
-                    self.activatePrivacyShield(autoScan: true, enableAutoReturn: true)
-                } else {
-                    self.shieldActivatedAt = CACurrentMediaTime()
-                    self.startShieldAutoReturnWatchers()
-                    self.startScan(reason: .unlockShield)
+        // Ignore silent DarkWake / Power Nap wakes while the lid is closed and all displays are off.
+        if lidClosedNow && Self.areAllDisplaysAsleepNow() {
+            if s.faceScanShieldOnSleep || s.faceScanOnWake {
+                pendingWakeScan = true
+            }
+            return
+        }
+
+        if s.faceScanShieldOnSleep || s.faceScanOnWake {
+            pendingWakeScan = true
+        }
+
+        // If macOS's native Lock Screen is currently active, stay out of its way and watch for unlock
+        // (both via notifications AND kernel session polling so dropped notifications never miss).
+        if lockedNow {
+            if isShieldActive {
+                dismissPrivacyShield()
+            }
+            startLockReleaseWatcher()
+            return
+        }
+
+        stopLockReleaseWatcher()
+
+        // If the lid is physically closed (clamshell desk mode with an external monitor) and there is
+        // no external camera, wait until the lid actually opens before starting Face Scan.
+        if lidClosedNow && !hasExternalCameraAvailable() {
+            return
+        }
+
+        // Shield all awake displays immediately with zero unprotected desktop flash.
+        if s.faceScanShieldOnSleep {
+            if !isShieldActive {
+                activatePrivacyShield(autoScan: false, enableAutoReturn: true)
+            } else {
+                shieldActivatedAt = CACurrentMediaTime()
+                if !NSScreen.screens.isEmpty {
+                    FacePrivacyShieldController.shared.show(engine: self)
                 }
-            } else if s.faceScanOnWake {
-                self.handleSystemUnlockScan(delay: 0.05)
+                startShieldAutoReturnWatchers()
             }
         }
+
+        // Coalesce didWake + screensDidWake + lidOpen cleanly without dropping later wake signals.
+        wakeSettleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.runSettledWakeScan()
+        }
+        wakeSettleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + source.settleDelay, execute: work)
+    }
+
+    private func runSettledWakeScan() {
+        wakeSettleWork = nil
+        let s = AppSettings.shared
+        guard s.faceScanEnabled else { return }
+
+        let lockedNow = Self.isSystemScreenLockedNow()
+        isScreenLocked = lockedNow
+        if lockedNow {
+            if isShieldActive { dismissPrivacyShield() }
+            pendingWakeScan = true
+            startLockReleaseWatcher()
+            return
+        }
+
+        if Self.areAllDisplaysAsleepNow() {
+            return
+        }
+        if Self.isLidClosedNow() && !hasExternalCameraAvailable() {
+            return
+        }
+
+        // Avoid restarting a scan that is already actively scanning or just started seconds ago.
+        if phase != .idle {
+            pendingWakeScan = false
+            return
+        }
+        let now = CACurrentMediaTime()
+        guard (now - lastWakeScanStartedAt) > 2.2 else {
+            pendingWakeScan = false
+            return
+        }
+
+        if isShieldActive || s.faceScanShieldOnSleep {
+            pendingWakeScan = false
+            lastWakeScanStartedAt = now
+            if !isShieldActive {
+                activatePrivacyShield(autoScan: true, enableAutoReturn: true)
+            } else {
+                shieldActivatedAt = now
+                if !NSScreen.screens.isEmpty {
+                    FacePrivacyShieldController.shared.show(engine: self)
+                }
+                startShieldAutoReturnWatchers()
+                startScan(reason: .unlockShield)
+            }
+        } else if s.faceScanOnWake {
+            pendingWakeScan = false
+            lastWakeScanStartedAt = now
+            startScan(reason: .wakeUnlock)
+        }
+    }
+
+    private func startLockReleaseWatcher() {
+        stopLockReleaseWatcher()
+        lockReleasePollStartedAt = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 0.35, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if (CACurrentMediaTime() - self.lockReleasePollStartedAt) > 180.0 {
+                self.stopLockReleaseWatcher()
+                return
+            }
+            if !Self.isSystemScreenLockedNow() {
+                self.handleScreenUnlocked()
+            }
+        }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        lockReleasePollTimer = timer
+    }
+
+    private func stopLockReleaseWatcher() {
+        lockReleasePollTimer?.invalidate()
+        lockReleasePollTimer = nil
+    }
+
+    private func hasExternalCameraAvailable() -> Bool {
+        let types: [AVCaptureDevice.DeviceType]
+        if #available(macOS 14.0, *) {
+            types = [.external]
+        } else {
+            types = [.externalUnknown]
+        }
+        return !AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified).devices.isEmpty
+    }
+
+    private func handleCameraSessionInterrupted() {
+        guard case .scanning = phase, cameraWakeRetriesRemaining > 0 else { return }
+        let reason = activeReason
+        cameraWakeRetriesRemaining -= 1
+        phase = .scanning(statusText: "Waking Camera…")
+        cameraWakeRetryWork?.cancel()
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self, !self.isEnrolling, !Self.isSystemScreenLockedNow() else { return }
+            self.beginCameraScan(reason: reason, resetWakeRetries: false)
+        }
+        cameraWakeRetryWork = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.70, execute: retry)
     }
 
     private func handleSystemUnlockScan(delay: TimeInterval) {
         let s = AppSettings.shared
         guard s.faceScanEnabled, s.faceScanOnWake else { return }
-        if IslandState.shared?.isQuiet == true, !s.faceScanLockOnIntruder { return }
         let now = CACurrentMediaTime()
-        guard (now - lastAutoScanAt) > 3.5 else { return }
+        guard (now - lastAutoScanAt) > 2.5 else { return }
         lastAutoScanAt = now
 
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
-            guard AppSettings.shared.faceScanEnabled, AppSettings.shared.faceScanOnWake, !self.isScreenLocked else { return }
+            let lockedNow = Self.isSystemScreenLockedNow()
+            self.isScreenLocked = lockedNow
+            guard AppSettings.shared.faceScanEnabled, AppSettings.shared.faceScanOnWake, !lockedNow else { return }
+            guard !Self.areAllDisplaysAsleepNow() else { return }
+            guard self.phase == .idle else { return }
+            self.lastWakeScanStartedAt = CACurrentMediaTime()
             if self.isShieldActive {
                 self.startScan(reason: .unlockShield)
             } else {
@@ -843,25 +1165,32 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         }
     }
 
-    /// Real macOS Touch ID / Apple Watch / Password fallback via LocalAuthentication.
+    /// Real macOS Touch ID / Apple Watch / MacBook Password fallback via LocalAuthentication.
+    /// Uses `.deviceOwnerAuthentication` so clicking "Use Password…" seamlessly switches to
+    /// macOS's native password input instead of aborting with `LAError.userFallback`.
     func authenticateWithTouchID(reason: String = "Unlock KramaIsland MacBook Security") {
         DispatchQueue.main.async { [weak self] in
             self?.retryScanWork?.cancel()
             self?.retryScanWork = nil
+            self?.cameraWakeRetryWork?.cancel()
+            self?.cameraWakeRetryWork = nil
+            NSApp.activate(ignoringOtherApps: true)
         }
         let ctx = LAContext()
+        ctx.localizedFallbackTitle = "Use MacBook Password…"
+        ctx.touchIDAuthenticationAllowableReuseDuration = 0
         var authError: NSError?
-        let policy: LAPolicy = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError)
-            ? .deviceOwnerAuthenticationWithBiometrics
-            : .deviceOwnerAuthentication
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else { return }
 
-        ctx.evaluatePolicy(policy, localizedReason: reason) { [weak self] success, _ in
+        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, _ in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if success {
                     self.stopCameraCapture()
                     self.retryScanWork?.cancel()
                     self.retryScanWork = nil
+                    self.cameraWakeRetryWork?.cancel()
+                    self.cameraWakeRetryWork = nil
                     self.activeTimeoutWork?.cancel()
                     self.touchIDRevealWork?.cancel()
                     self.scanAttempt = 1
@@ -869,7 +1198,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                     self.dismissPrivacyShield()
                     self.scanProgress = 1.0
                     self.phaseStartedAt = Date()
-                    self.phase = .verified(detail: "Touch ID Verified", confidence: nil)
+                    self.phase = .verified(detail: "Verified", confidence: nil)
                     self.appendAudit(outcome: .touchID, reason: self.activeReason.label, detail: "Verified via macOS Touch ID / Password")
                     FaceScanSound.shared.play(.verified)
                     if AppSettings.shared.haptics {
@@ -884,6 +1213,103 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         }
     }
 
+    /// Requires native macOS MacBook login password authentication (`SecAccessControl .devicePasscode`)
+    /// before enrolling, updating, resetting, or disabling Face Scan biometrics — zero password bytes
+    /// ever enter KramaIsland memory.
+    func verifyMacBookPassword(reason: String, completion: @escaping (Bool, String?) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard !self.isAuthenticatingPassword else { return }
+            self.isAuthenticatingPassword = true
+            self.passwordAuthNotice = ""
+            NSApp.activate(ignoringOtherApps: true)
+
+            let ctx = LAContext()
+            ctx.localizedCancelTitle = "Cancel"
+            ctx.touchIDAuthenticationAllowableReuseDuration = 0
+
+            let finish: (Bool, Error?) -> Void = { [weak self] ok, error in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isAuthenticatingPassword = false
+                    if ok {
+                        self.passwordAuthNotice = ""
+                        completion(true, nil)
+                    } else {
+                        let msg: String
+                        if let laErr = error as? LAError {
+                            switch laErr.code {
+                            case .userCancel, .appCancel, .systemCancel:
+                                msg = "MacBook password verification canceled."
+                            case .authenticationFailed:
+                                msg = "Incorrect MacBook password. Please try again."
+                            default:
+                                msg = "MacBook password verification required before changing Face Scan."
+                            }
+                        } else {
+                            msg = "MacBook password verification required before changing Face Scan."
+                        }
+                        self.passwordAuthNotice = msg
+                        completion(false, msg)
+                    }
+                }
+            }
+
+            // Use Apple's `.devicePasscode` access-control flag so macOS directly prompts for the
+            // user's MacBook login password (matching System Settings ▸ Touch ID & Password).
+            var acError: Unmanaged<CFError>?
+            if let accessControl = SecAccessControlCreateWithFlags(
+                kCFAllocatorDefault,
+                kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                .devicePasscode,
+                &acError
+            ) {
+                ctx.evaluateAccessControl(accessControl, operation: .useItem, localizedReason: reason) { ok, err in
+                    // Fallback to `.deviceOwnerAuthentication` only if `.devicePasscode` is unsupported on this Mac.
+                    if !ok, let laErr = err as? LAError,
+                       laErr.code == .passcodeNotSet || laErr.code == .notInteractive {
+                        var polErr: NSError?
+                        if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &polErr) {
+                            ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason, reply: finish)
+                            return
+                        }
+                    }
+                    finish(ok, err)
+                }
+            } else {
+                var polErr: NSError?
+                if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &polErr) {
+                    ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason, reply: finish)
+                } else {
+                    finish(false, polErr)
+                }
+            }
+        }
+    }
+
+    /// Password-gated Face Scan setup / update (always verifies MacBook password before opening camera).
+    func startEnrollmentWithPasswordVerification() {
+        let action = isEnrolled ? "update your enrolled Face Scan profile" : "set up MacBook Face Scan"
+        verifyMacBookPassword(reason: action) { [weak self] ok, _ in
+            guard let self, ok else { return }
+            self.appendAudit(
+                outcome: .touchID,
+                reason: "Password Check",
+                detail: self.isEnrolled ? "Authorized Face Scan update" : "Authorized Face Scan setup"
+            )
+            self.startEnrollment()
+        }
+    }
+
+    /// Password-gated Face Scan biometric erasure.
+    func resetEnrolledFaceWithPasswordVerification() {
+        verifyMacBookPassword(reason: "erase your enrolled Face Scan biometrics from Keychain") { [weak self] ok, _ in
+            guard let self, ok else { return }
+            self.appendAudit(outcome: .touchID, reason: "Password Check", detail: "Erased enrolled Face Scan biometrics")
+            self.resetEnrolledFace()
+        }
+    }
+
     func startScan(reason: FaceScanReason = .manual) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -894,6 +1320,8 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             self.scanAttempt = 1
             self.retryScanWork?.cancel()
             self.retryScanWork = nil
+            self.cameraWakeRetryWork?.cancel()
+            self.cameraWakeRetryWork = nil
             self.dismissWork?.cancel()
             self.activeTimeoutWork?.cancel()
             self.touchIDRevealWork?.cancel()
@@ -930,6 +1358,8 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private func cancelScanOnMain() {
         retryScanWork?.cancel()
         retryScanWork = nil
+        cameraWakeRetryWork?.cancel()
+        cameraWakeRetryWork = nil
         activeTimeoutWork?.cancel()
         activeTimeoutWork = nil
         touchIDRevealWork?.cancel()
@@ -1039,9 +1469,15 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         scheduleDismiss(after: 4.5)
     }
 
-    private func beginCameraScan(reason: FaceScanReason) {
+    private func beginCameraScan(reason: FaceScanReason, resetWakeRetries: Bool = true) {
         let now = Date()
         let attempt = max(1, scanAttempt)
+        let isWakeFlow = (reason == .unlockShield || reason == .wakeUnlock)
+        if resetWakeRetries {
+            cameraWakeRetriesRemaining = isWakeFlow ? 4 : 2
+        }
+        cameraWakeRetryWork?.cancel()
+        cameraWakeRetryWork = nil
         scanStartedAt = now
         phaseStartedAt = now
         faceOffset = .zero
@@ -1055,7 +1491,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             } else if attempt > 1 {
                 return "Retrying (\(attempt)/\(Self.maxScanAttempts))…"
             }
-            return isEnrolled ? "Scanning Face…" : "Scanning Face…"
+            return isWakeFlow ? "Scanning Face…" : "Scanning Face…"
         }()
         phase = .scanning(statusText: initialText)
         onScanStateChanged?(true)
@@ -1074,12 +1510,15 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: reveal)
         }
 
+        let warmupDuration: TimeInterval = isWakeFlow ? 0.70 : 0.45
+        let timeoutDuration: TimeInterval = isWakeFlow ? 4.4 : 3.8
+
         let gen = bumpSessionGeneration()
         captureQueue.async { [weak self] in
             guard let self, self.currentSessionGeneration() == gen else { return }
             self.scanVerifyInFlight = false
-            // Give MacBook Pro camera 0.45 s for cold auto-exposure before counting mismatch frames
-            self.scanWarmupUntil = CACurrentMediaTime() + 0.45
+            // Give MacBook Pro camera time for cold ISP wake & auto-exposure before counting mismatch frames
+            self.scanWarmupUntil = CACurrentMediaTime() + warmupDuration
             self.mismatchCount = 0
             self.matchStreak = 0
             self.liveSampleBoxes.removeAll()
@@ -1089,7 +1528,22 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             let (ok, _) = self.startSessionOnCaptureQueue(mode: .scan(reason: reason), attachPreview: false)
             if !ok {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.currentSessionGeneration() == gen else { return }
+                    // Right after lid-open or sleep wake, Apple Silicon's FaceTime HD camera ISP can
+                    // take 0.6–2.4 s to re-enumerate. Retry smoothly instead of aborting immediately!
+                    if AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+                       self.cameraWakeRetriesRemaining > 0,
+                       !Self.isSystemScreenLockedNow() {
+                        self.cameraWakeRetriesRemaining -= 1
+                        self.phase = .scanning(statusText: "Waking Camera…")
+                        let retry = DispatchWorkItem { [weak self] in
+                            guard let self, !self.isEnrolling, !Self.isSystemScreenLockedNow() else { return }
+                            self.beginCameraScan(reason: reason, resetWakeRetries: false)
+                        }
+                        self.cameraWakeRetryWork = retry
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: retry)
+                        return
+                    }
                     self.phase = .permissionNeeded
                     self.phaseStartedAt = Date()
                     self.scheduleDismiss(after: 3.5)
@@ -1102,7 +1556,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                     self?.finishScanWithNoFace()
                 }
                 self.activeTimeoutWork = timeout
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.8, execute: timeout)
+                DispatchQueue.main.asyncAfter(deadline: .now() + timeoutDuration, execute: timeout)
             }
         }
     }
@@ -1238,6 +1692,11 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             }
         }
         cap.startRunning()
+        guard cap.isRunning else {
+            captureMode = .none
+            session = nil
+            return (false, "Camera is waking up…")
+        }
         return (true, nil)
     }
 
