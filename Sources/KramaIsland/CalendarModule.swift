@@ -126,11 +126,11 @@ final class CalendarModule: ObservableObject {
     }
 }
 
-/// Compact macOS Calendar-style date icon: colored month strip over the day numeral.
+/// Compact macOS Calendar-style monochrome date badge: subtle graphite header over day numeral.
 struct CalendarDateBadge: View {
     let date: Date
     let tint: Color
-    var size: CGFloat = 38
+    var size: CGFloat = 32
 
     private static let monthFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "MMM"; return f
@@ -142,25 +142,25 @@ struct CalendarDateBadge: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
         VStack(spacing: 0) {
             Text(month)
-                .font(.system(size: 7.5, weight: .bold))
+                .font(.system(size: 7, weight: .bold))
                 .tracking(0.3)
-                .foregroundStyle(Theme.on(tint))
+                .foregroundStyle(UI.onActiveSurface)
                 .frame(maxWidth: .infinity)
                 .frame(height: size * 0.34)
-                .background(tint)
+                .background(UI.activeSurface)
             Text(day)
-                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(.white)
+                .foregroundStyle(UI.primaryText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.white.opacity(0.09))
+                .background(UI.tileFill)
         }
         .frame(width: size, height: size)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
+        .overlay(shape.strokeBorder(UI.tileStroke, lineWidth: 0.7))
     }
 }
 
@@ -170,42 +170,48 @@ struct CalendarRow: View {
 
     var body: some View {
         if let e = calendar.next {
-            HStack(spacing: 12) {
-                CalendarDateBadge(date: e.start, tint: e.color, size: 38)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(e.title).font(UI.title(13)).lineLimit(1)
-                    HStack(spacing: 5) {
+            HStack(spacing: 10) {
+                CalendarDateBadge(date: e.start, tint: e.color, size: 32)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(e.title)
+                        .font(UI.title(12))
+                        .foregroundStyle(UI.primaryText)
+                        .lineLimit(1)
+                        .help(e.title)
+                    HStack(spacing: 4.5) {
                         if e.isNow {
-                            Circle().fill(UI.success).frame(width: 6, height: 6)
+                            Circle().fill(UI.semanticPositive).frame(width: 5.5, height: 5.5)
                         }
                         Text(e.relative)
-                            .font(UI.body(11))
-                            .foregroundStyle(e.isNow ? UI.success : UI.secondaryText)
+                            .font(UI.body(10.5))
+                            .foregroundStyle(e.isNow ? UI.semanticPositive : UI.secondaryText)
                             .lineLimit(1)
                     }
                 }
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
                 if let url = e.joinURL {
-                    PillButton(title: "Join", symbol: "video.fill", prominent: true, help: url.host ?? "Join") {
+                    PillButton(title: "Join", symbol: "video.fill", prominent: true, small: true, help: url.host ?? "Join call") {
                         NSWorkspace.shared.open(url)
                     }
                 }
             }
-            .foregroundStyle(.white)
-            .islandCard(padding: 12)
+            .foregroundStyle(UI.primaryText)
+            .islandCard(padding: UI.cardPadding)
         } else if calendar.canAsk {
-            HStack(spacing: 12) {
-                IconBadge(symbol: "calendar.badge.plus", tint: UI.info, size: 36)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Next event").font(UI.title())
-                    Text("See what's coming up and join calls from here")
-                        .font(UI.body(10.5)).foregroundStyle(UI.secondaryText).lineLimit(1)
+            HStack(spacing: 10) {
+                IconBadge(symbol: "calendar.badge.plus", tint: UI.primaryText, size: 30)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text("Next event").font(UI.title(12))
+                    Text("See upcoming events and join calls here")
+                        .font(UI.body(10.5))
+                        .foregroundStyle(UI.secondaryText)
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 6)
-                PillButton(title: "Allow", help: "Allow calendar access") { calendar.requestAccess() }
+                Spacer(minLength: 4)
+                PillButton(title: "Allow", small: true, help: "Allow calendar access") { calendar.requestAccess() }
             }
-            .foregroundStyle(.white)
-            .islandCard(padding: 12)
+            .foregroundStyle(UI.primaryText)
+            .islandCard(padding: UI.cardPadding)
         }
     }
 }

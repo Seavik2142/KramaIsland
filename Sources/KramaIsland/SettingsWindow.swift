@@ -902,10 +902,10 @@ struct SettingsView: View {
             )
             SettingDivider()
             SettingToggleRow(
-                symbol: "macwindow.on.rectangle", tint: .blue,
-                title: "Window snap & tiling",
-                subtitle: "Snap layouts and custom multi-app grid inside Shade",
-                isOn: $settings.windowSnapEnabled
+                symbol: "rectangle.split.3x1", tint: .secondary,
+                title: "Smart Window Tiling",
+                subtitle: "Drag any window onto the Dynamic Island to snap or tile multiple apps",
+                isOn: $settings.smartTilingEnabled
             )
         }
     }
@@ -1498,10 +1498,10 @@ struct SettingsView: View {
         let showsNotchStyle = targetScreen.map { $0.safeAreaInsets.top > 0 } ?? true
 
         let presets: [(String, Double, Double, Double, Double)] = [
-            ("Compact", 380, 460, 0, 0),
-            ("Default", 416, 620, 0, 0),
-            ("Wide", 540, 660, 24, 2),
-            ("Large", 680, 780, 48, 4),
+            ("Compact", 440, 480, 0, 0),
+            ("Default", 720, 450, 0, 0),
+            ("Wide", 800, 490, 24, 2),
+            ("Large", 880, 560, 48, 4),
         ]
 
         let screenW: CGFloat = 122
@@ -1661,14 +1661,14 @@ struct SettingsView: View {
                                 label: "Width",
                                 valueText: "\(Int(w)) pt",
                                 binding: sizeBinding(\.width),
-                                range: 360...760,
+                                range: 360...920,
                                 step: 4
                             )
                             compactSizeSlider(
                                 label: "Height",
                                 valueText: "\(Int(h)) pt",
                                 binding: sizeBinding(\.height),
-                                range: 320...860,
+                                range: 280...860,
                                 step: 10
                             )
                         }

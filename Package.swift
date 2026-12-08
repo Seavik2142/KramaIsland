@@ -36,6 +36,7 @@ let package = Package(
                 .linkedFramework("CoreBluetooth"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("SystemConfiguration"),
                 .linkedFramework("UniformTypeIdentifiers"),
             ]
         ),

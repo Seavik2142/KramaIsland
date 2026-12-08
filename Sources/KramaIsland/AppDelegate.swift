@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         _ = KramaIslandInfoPlistMarker()   // keeps the embedded Info.plist linked in
         NSApp.applicationIconImage = BrandIcon.image
+        AppSettings.shared.migrateLegacyVerticalSizesIfNeeded()
 
         // Prevent macOS App Nap from throttling KramaIsland's timers and panel monitors during
         // long multi-day sessions, while explicitly allowing normal Mac idle & display sleep.
@@ -67,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panels = NotchPanelManager(state: state)
         panels.show()
         state.start()
+        WindowArrangementCoordinator.shared.start()      // native drag-to-Dynamic-Island Smart Window Tiling
         AirDropManager.shared.warmUp()   // pre-warms AirDrop XPC off the critical path so first drop is instant
         MouseSoundController.shared.syncWithSettings()   // zero-latency left/right click acoustic engine
         FaceScanEngine.shared.startObservers()           // wake/unlock Face Scan + optional Away Auto-Lock
@@ -252,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        WindowArrangementCoordinator.shared.stop()
         if let token = activityToken {
             ProcessInfo.processInfo.endActivity(token)
             activityToken = nil

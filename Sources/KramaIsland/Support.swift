@@ -20,8 +20,8 @@ struct IslandSizeProfile: Codable, Equatable {
         compactHeightOffset: 0
     )
 
-    var clampedWidth: CGFloat { CGFloat(min(max(width, 360), 760)) }
-    var clampedHeight: CGFloat { CGFloat(min(max(height, 320), 860)) }
+    var clampedWidth: CGFloat { CGFloat(min(max(width, 360), 920)) }
+    var clampedHeight: CGFloat { CGFloat(min(max(height, 280), 860)) }
     var clampedCompactWidthOffset: CGFloat { CGFloat(min(max(compactWidthOffset, -10), 160)) }
     var clampedCompactHeightOffset: CGFloat { CGFloat(min(max(compactHeightOffset, 0), 24)) }
 }
@@ -68,10 +68,11 @@ final class AppSettings: ObservableObject {
     @Pref("haptics", true) var haptics: Bool
     @Pref("sounds", false) var sounds: Bool
     @Pref("accentHex", "#FFFFFF") var accentHex: String
-    @Pref("translucentShade", false) var translucentShade: Bool
+    @Pref("translucentShade", true) var translucentShade: Bool
     @Pref("islandShadow", true) var islandShadow: Bool                     // a window's shadow under the open island
-    @Pref("islandWidth", 416.0) var islandWidth: Double                    // horizontal width of open island (360...760)
-    @Pref("islandHeight", 620.0) var islandHeight: Double                  // vertical scroll height of shade (320...860)
+    @Pref("islandWidth", 720.0) var islandWidth: Double                    // horizontal width of open island (360...920)
+    @Pref("islandHeight", 450.0) var islandHeight: Double                  // vertical scroll height of shade (280...860)
+    @Pref("shadeLandscapeMigratedV1", false) var shadeLandscapeMigratedV1: Bool
     @Pref("islandCompactWidthOffset", 0.0) var islandCompactWidthOffset: Double   // extra compact/notch width (-10...160)
     @Pref("islandCompactHeightOffset", 0.0) var islandCompactHeightOffset: Double // extra compact/notch height (0...24)
     @Pref("islandDisplaySizesJSON", "") var islandDisplaySizesJSON: String        // per-display size overrides keyed by display name
@@ -133,6 +134,7 @@ final class AppSettings: ObservableObject {
     @Pref("faceScanAwayDelay", 60.0) var faceScanAwayDelay: Double
     @Pref("faceScanAwayLockMode", "shield") var faceScanAwayLockMode: String
     @Pref("quickTogglesEnabled", true) var quickTogglesEnabled: Bool
+    @Pref("smartTilingEnabled", true) var smartTilingEnabled: Bool
     @Pref("windowSnapEnabled", true) var windowSnapEnabled: Bool
     @Pref("windowSnapShortcuts", true) var windowSnapShortcuts: Bool
     @Pref("windowSnapGap", 6.0) var windowSnapGap: Double
@@ -176,10 +178,36 @@ final class AppSettings: ObservableObject {
     var clampedGridColumns: Int { min(max(windowGridColumns, 1), 4) }
     var customGridLabel: String { "\(clampedGridRows)×\(clampedGridColumns)" }
 
-    var clampedIslandWidth: CGFloat { CGFloat(min(max(islandWidth, 360), 760)) }
-    var clampedIslandHeight: CGFloat { CGFloat(min(max(islandHeight, 320), 860)) }
+    var clampedIslandWidth: CGFloat { CGFloat(min(max(islandWidth, 360), 920)) }
+    var clampedIslandHeight: CGFloat { CGFloat(min(max(islandHeight, 280), 860)) }
     var clampedCompactWidthOffset: CGFloat { CGFloat(min(max(islandCompactWidthOffset, -10), 160)) }
     var clampedCompactHeightOffset: CGFloat { CGFloat(min(max(islandCompactHeightOffset, 0), 24)) }
+
+    /// One-time migration from legacy narrow vertical Shade presets (≤ 460 pt wide) to the new
+    /// Horizontal Control Center default (`720 × 450 pt`) while preserving custom notch bar offsets.
+    func migrateLegacyVerticalSizesIfNeeded() {
+        guard !shadeLandscapeMigratedV1 else { return }
+        shadeLandscapeMigratedV1 = true
+
+        let targetW = Double(IslandLayout.defaultShadeWidth)
+        let targetH = Double(IslandLayout.defaultShadeHeight)
+        if islandWidth <= 460 {
+            islandWidth = targetW
+            islandHeight = targetH
+        }
+        var perDisplay = perDisplayIslandSizes
+        var changed = false
+        for (key, profile) in perDisplay where profile.width <= 460 {
+            var updated = profile
+            updated.width = targetW
+            updated.height = targetH
+            perDisplay[key] = updated
+            changed = true
+        }
+        if changed {
+            perDisplayIslandSizes = perDisplay
+        }
+    }
 
     static let allDisplaysSizeKey = "__all__"
 
@@ -455,9 +483,6 @@ enum QuickSystem {
             return
         }
         run("/usr/bin/pmset", ["displaysleepnow"])
-    }
-    static func sleepMac() {
-        run("/usr/bin/pmset", ["sleepnow"])
     }
     static func emptyTrash() {
         runAppleScript("tell application \"Finder\" to empty trash")

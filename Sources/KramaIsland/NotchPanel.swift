@@ -115,7 +115,7 @@ final class NotchPanel: NSPanel {
 
         let sf = geo.screen.frame
         let size = AppSettings.shared.sizeProfile(for: geo.screen)
-        let maxBodyW = max(IslandLayout.launcherWidth, size.clampedWidth + 110)
+        let maxBodyW = max(IslandLayout.launcherWidth, 680, size.clampedWidth + 110)
         let width = min(sf.width, max(Self.fixedWidth, maxBodyW + 84))
         let height = min(sf.height, max(Self.fixedHeight, size.clampedHeight + 230))
         let target = NSRect(x: (sf.midX - width / 2).rounded(),
@@ -195,9 +195,10 @@ final class NotchPanel: NSPanel {
         if state.isShadeOpen { state.closeShade() }
     }
 
-    /// Esc closes the shade (the launcher handles its own Esc through the text field).
+    /// Esc closes the shade or cancels Smart Window Tiling (the launcher handles its own Esc through the text field).
     override func cancelOperation(_ sender: Any?) {
-        if state.isShadeOpen { state.closeShade() }
+        if state.isSmartTilingVisible { state.smartTiling.cancelActiveOperation() }
+        else if state.isShadeOpen { state.closeShade() }
         else if state.isLauncherOpen { state.closeLauncher() }
     }
 }
@@ -532,7 +533,7 @@ final class NotchPanelManager {
         let pt = NSEvent.mouseLocation
 
         // Fast nanosecond early-exit for normal mouse moves outside the top strip of every screen.
-        if !dragging && !state.layout.isOpen && hoveredDisplayID == nil && dragApproachDisplayID == nil {
+        if !dragging && !state.layout.isOpen && !state.isSmartTilingVisible && hoveredDisplayID == nil && dragApproachDisplayID == nil {
             let mode = state.layout.mode
             if mode != .volume && mode != .banner && AppSettings.shared.displayPreference != "cursor" {
                 let nearAnyTop = panels.values.contains { panel in
@@ -570,6 +571,14 @@ final class NotchPanelManager {
     }
 
     private func syncPointerState(driveHover: Bool, pointer: NSPoint? = nil) {
+        // While a window drag is in progress, NEVER steal mouse events from macOS's native window drag session.
+        if state.smartTiling.isActivelyDraggingWindow {
+            for panel in panels.values where !panel.ignoresMouseEvents {
+                panel.ignoresMouseEvents = true
+            }
+            return
+        }
+
         let pt = pointer ?? NSEvent.mouseLocation
         let dragging = NSEvent.pressedMouseButtons != 0
         let fileDragging = dragging && isFileDragActive()
@@ -598,7 +607,7 @@ final class NotchPanelManager {
             }
         }
 
-        guard driveHover, !state.layout.isOpen else { return }
+        guard driveHover, !state.layout.isOpen, !state.isSmartTilingVisible else { return }
 
         // Instant magnetic reveal of the AirDrop | File Shelf drop zones when dragging a file near the notch.
         if fileDragging, AppSettings.shared.airDropEnabled || AppSettings.shared.shelfEnabled {

@@ -87,48 +87,88 @@ struct TimerRing: View {
     }
 }
 
-/// Timer card for the shade and hover readout: ring + time + controls while running, presets
-/// when idle.
+/// Compact Apple Native monochrome Timer card: quick preset buttons when idle; clean monochrome
+/// progress ring, countdown numeral, and Pause/Resume/Stop controls while active.
 struct TimerCard: View {
     @ObservedObject var engine: TimerEngine
 
     var body: some View {
-        HStack(spacing: 12) {
+        Group {
             if engine.isActive {
-                ZStack {
-                    TimerRing(progress: engine.progress, size: 40, lineWidth: 3.5, tint: UI.timer)
-                    Image(systemName: "timer")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(UI.timer)
+                HStack(spacing: 10) {
+                    ZStack {
+                        TimerRing(progress: engine.progress, size: 34, lineWidth: 3, tint: UI.trackFill)
+                        Image(systemName: "timer")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(UI.primaryText)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(engine.display)
+                            .font(UI.numeral(18))
+                            .foregroundStyle(UI.primaryText)
+                            .monospacedDigit()
+                        Text(engine.isRunning ? "Running" : "Paused")
+                            .font(UI.metaFont)
+                            .foregroundStyle(UI.secondaryText)
+                    }
+                    Spacer(minLength: 4)
+                    IconButton(
+                        symbol: engine.isRunning ? "pause.fill" : "play.fill",
+                        size: 26,
+                        active: engine.isRunning,
+                        help: engine.isRunning ? "Pause timer" : "Resume timer"
+                    ) { engine.toggle() }
+                    IconButton(
+                        symbol: "stop.fill",
+                        size: 26,
+                        help: "Stop and reset timer"
+                    ) { engine.reset() }
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(engine.display)
-                        .font(UI.numeral(22))
-                        .foregroundStyle(UI.timer)
-                        .monospacedDigit()
-                    Text(engine.isRunning ? "Running" : "Paused")
-                        .font(UI.body(10.5)).foregroundStyle(UI.secondaryText)
-                }
-                Spacer(minLength: 6)
-                IconButton(symbol: engine.isRunning ? "pause.fill" : "play.fill", size: 30, tint: UI.timer,
-                           help: engine.isRunning ? "Pause" : "Resume") { engine.toggle() }
-                IconButton(symbol: "arrow.counterclockwise", size: 30, help: "Reset") { engine.reset() }
             } else {
-                IconBadge(symbol: "timer", tint: UI.timer, size: 36)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Timer").font(UI.title())
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Eyebrow(symbol: "timer", "Timer")
+                    HStack(spacing: 5) {
                         ForEach(engine.presets, id: \.self) { m in
-                            PillButton(title: "\(m)m", small: true, help: "Start a \(m) minute timer") {
+                            TimerPresetButton(minutes: m) {
                                 engine.start(minutes: m)
                             }
                         }
                     }
                 }
-                Spacer(minLength: 0)
             }
         }
-        .foregroundStyle(.white)
-        .islandCard(padding: 12, tint: engine.isActive ? UI.timer : nil)
+        .foregroundStyle(UI.primaryText)
+        .islandCard(padding: UI.cardPadding)
+    }
+}
+
+private struct TimerPresetButton: View {
+    let minutes: Int
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text("\(minutes)m")
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(hovering ? UI.primaryText : Color.white.opacity(0.84))
+                .frame(maxWidth: .infinity)
+                .frame(height: UI.presetHeight)
+                .background(
+                    hovering ? UI.controlHoverFill : UI.tileFill,
+                    in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+                        .strokeBorder(hovering ? Color.white.opacity(0.16) : UI.tileStroke, lineWidth: 0.65)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous))
+        }
+        .buttonStyle(MonoPressableButtonStyle())
+        .onHover { hovering = $0 }
+        .animation(UI.smoothTransition, value: hovering)
+        .help("Start a \(minutes)-minute timer")
+        .accessibilityLabel("Start \(minutes) minute timer")
     }
 }

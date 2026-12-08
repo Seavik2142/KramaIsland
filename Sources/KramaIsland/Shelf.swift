@@ -421,14 +421,18 @@ struct ShelfStrip: View {
             }
 
             if shelf.items.isEmpty {
-                HStack(spacing: 10) {
+                HStack(spacing: 9) {
                     Image(systemName: "arrow.up.doc.on.clipboard")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(UI.info)
-                        .frame(width: 28, height: 28)
-                        .background(UI.info.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(UI.secondaryText)
+                        .frame(width: 26, height: 26)
+                        .background(UI.tileFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(UI.tileStroke, lineWidth: 0.6)
+                        )
                     Text(settings.airDropEnabled
-                         ? "Drag any file or image to the notch to AirDrop instantly, or drop here to park."
+                         ? "Drag any file or image to the notch to AirDrop, or drop here to park."
                          : "Drag files onto the notch or drop here to park them for later.")
                         .font(UI.body(10.5))
                         .foregroundStyle(UI.secondaryText)
@@ -438,7 +442,7 @@ struct ShelfStrip: View {
                 .padding(.vertical, 2)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         ForEach(shelf.items, id: \.self) { url in
                             ShelfFileTile(
                                 url: url,
@@ -457,11 +461,11 @@ struct ShelfStrip: View {
                 }
             }
         }
-        .foregroundStyle(.white)
-        .islandCard(padding: 12)
+        .foregroundStyle(UI.primaryText)
+        .islandCard(padding: UI.cardPadding)
         .overlay(
             RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
-                .strokeBorder(cardDropTargeted ? UI.info.opacity(0.75) : Color.clear, lineWidth: 1.5)
+                .strokeBorder(cardDropTargeted ? Color.white.opacity(0.45) : Color.clear, lineWidth: 1.25)
         )
         .onDrop(of: ShelfStore.acceptedDropTypes, isTargeted: $cardDropTargeted) { providers in
             ShelfStore.resolveDroppedURLs(from: providers) { urls, _ in
@@ -469,7 +473,7 @@ struct ShelfStrip: View {
             }
             return true
         }
-        .animation(Motion.quick, value: cardDropTargeted)
+        .animation(UI.smoothTransition, value: cardDropTargeted)
     }
 }
 
@@ -481,60 +485,62 @@ private struct ShelfFileTile: View {
     @State private var hovering = false
 
     var body: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 4) {
             ZStack(alignment: .topTrailing) {
                 Image(nsImage: AppIconCache.fileIcon(for: url.path))
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 34, height: 34)
                     .padding(.top, 2)
 
                 if hovering {
                     Button(action: onRemove) {
                         Image(systemName: "xmark")
                             .font(.system(size: 7.5, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(UI.primaryText)
                             .frame(width: 15, height: 15)
-                            .background(Color.black.opacity(0.75), in: Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.5))
+                            .background(Color.black.opacity(0.78), in: Circle())
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.5))
                     }
-                    .buttonStyle(.plain)
-                    .offset(x: 12, y: -2)
+                    .buttonStyle(MonoPressableButtonStyle())
+                    .offset(x: 10, y: -2)
                     .help("Remove from Shelf")
                 }
             }
             Text(url.lastPathComponent)
                 .font(UI.caption(9.5))
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(UI.primaryText.opacity(0.88))
                 .lineLimit(1)
-                .frame(width: 68)
+                .frame(width: 66)
 
             if hovering && showAirDrop {
                 Button(action: onAirDrop) {
                     HStack(spacing: 3) {
                         Image(systemName: "dot.radiowaves.left.and.right")
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.system(size: 8, weight: .semibold))
                         Text("AirDrop")
                             .font(.system(size: 8.5, weight: .semibold))
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(UI.onActiveSurface)
                     .padding(.horizontal, 6)
-                    .frame(height: 17)
-                    .background(UI.info.opacity(0.45), in: Capsule())
+                    .frame(height: 16)
+                    .background(UI.activeSurface, in: Capsule())
                 }
-                .buttonStyle(.plain)
-                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                .buttonStyle(MonoPressableButtonStyle())
+                .transition(.opacity)
             }
         }
-        .padding(.vertical, 7)
-        .frame(width: 80, height: 84)
-        .background(hovering ? UI.controlHoverFill : UI.controlFill.opacity(0.6),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(hovering ? UI.info.opacity(0.45) : Color.white.opacity(0.06), lineWidth: 0.75))
+        .padding(.vertical, 6)
+        .frame(width: 76, height: 78)
+        .background(hovering ? UI.tileHoverFill : UI.tileFill,
+                    in: RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous)
+                .strokeBorder(hovering ? Color.white.opacity(0.20) : UI.tileStroke, lineWidth: 0.65)
+        )
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .animation(Motion.quick, value: hovering)
+        .animation(UI.smoothTransition, value: hovering)
         .onDrag { NSItemProvider(object: url as NSURL) }
         .onTapGesture(count: 2) { NSWorkspace.shared.open(url) }
         .help("\(url.lastPathComponent) · Drag out, double-click to open, or AirDrop")

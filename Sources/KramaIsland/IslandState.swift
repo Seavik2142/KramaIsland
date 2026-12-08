@@ -18,6 +18,15 @@ struct NotificationGroup: Identifiable {
     var icon: NSImage { AppIconCache.icon(for: bundleID, appName: appName) }
 }
 
+/// Top-level sections inside the Horizontal Control Center Shade.
+enum ShadeTab: String, CaseIterable, Identifiable {
+    case controls
+    case shelf
+    case notifications
+
+    var id: String { rawValue }
+}
+
 final class IslandState: ObservableObject {
     static weak var shared: IslandState?
 
@@ -46,6 +55,8 @@ final class IslandState: ObservableObject {
     @Published private(set) var helloNonce = 0
     @Published private(set) var helloStartedAt = Date()
     @Published private(set) var isFaceScanVisible = false { didSet { refreshLayout() } }
+    @Published private(set) var isSmartTilingVisible = false { didSet { refreshLayout() } }
+    @Published private(set) var smartTilingDisplayID: CGDirectDisplayID? { didSet { refreshLayout() } }
     @Published private(set) var timerActive = false { didSet { refreshLayout() } }
     @Published private(set) var indicatorsOn = false { didSet { refreshLayout() } }
     /// Quiet Mode in effect: switched on by hand (optionally for an hour) or following a macOS
@@ -55,6 +66,7 @@ final class IslandState: ObservableObject {
     @Published private(set) var isQuiet = false { didSet { refreshLayout() } }
     @Published var showMirror = false
     @Published var showAllClipboard = false
+    @Published var shadeTab: ShadeTab = .controls
     /// Kept true while the user is live-previewing Dynamic Island dimensions from Settings.
     @Published var isSizePreviewActive = false
     /// True while directly dragging the Shade's corner resize handle.
@@ -125,8 +137,12 @@ final class IslandState: ObservableObject {
         let ears = l.compactEars
         let isInteractiveOwner = (displayID == activeDisplayID)
         let isAlertOwner = (displayID == preferredAlertDisplayID)
+        let isSmartTilingOwner = isSmartTilingVisible && (displayID == (smartTilingDisplayID ?? activeDisplayID))
+        l.smartTilingWidth = smartTiling.preferredIslandWidth
 
-        if isLauncherOpen {
+        if isSmartTilingOwner {
+            l.mode = .smartTiling
+        } else if isLauncherOpen {
             l.mode = isInteractiveOwner ? .launcher : (ears ? .compact : .collapsed)
         } else if isShadeOpen {
             l.mode = isInteractiveOwner ? .shade : (ears ? .compact : .collapsed)
@@ -162,6 +178,7 @@ final class IslandState: ObservableObject {
     let launcher = LauncherEngine()
     let caffeine = Caffeine.shared
     let windowManager = WindowManager.shared
+    let smartTiling = WindowArrangementCoordinator.shared
     let faceScan = FaceScanEngine.shared
     private var reopenShadeAfterFaceScan = false
     private let battery = BatteryWatcher()
@@ -220,6 +237,19 @@ final class IslandState: ObservableObject {
                 guard let self else { return }
                 let show = visible && self.settings.volumeHUDEnabled
                 if self.volumeHUDVisible != show { self.volumeHUDVisible = show }
+            }
+            .store(in: &cancellables)
+        Publishers.CombineLatest(smartTiling.$phase, smartTiling.$activeDisplayID)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, displayID in
+                guard let self else { return }
+                let visible = self.smartTiling.isIslandVisible
+                if let displayID, visible, self.activeDisplayID != displayID {
+                    self.activeDisplayID = displayID
+                }
+                if self.smartTilingDisplayID != displayID { self.smartTilingDisplayID = displayID }
+                if self.isSmartTilingVisible != visible { self.isSmartTilingVisible = visible }
+                self.refreshLayout()
             }
             .store(in: &cancellables)
 
@@ -537,7 +567,8 @@ final class IslandState: ObservableObject {
         let unreadEar = settings.notificationsEnabled && settings.notificationUnreadDot && hasNotifications
         let ears = (media != nil || timerActive || indicatorsOn || stickyActivity != nil || unreadEar)
             && !(isQuiet && settings.quietHidesEars)
-        l.mode = isLauncherOpen ? .launcher
+        l.mode = isSmartTilingVisible ? .smartTiling
+               : isLauncherOpen ? .launcher
                : isShadeOpen ? .shade
                : isFaceScanVisible ? .faceScan
                : banner != nil ? .banner
@@ -547,6 +578,7 @@ final class IslandState: ObservableObject {
                : activity != nil ? .activity
                : ears ? .compact
                : .collapsed
+        l.smartTilingWidth = smartTiling.preferredIslandWidth
         l.showsMedia = media != nil
         l.compactEars = ears
         l.showsFooter = footerNotification != nil || hint != nil
@@ -787,7 +819,7 @@ final class IslandState: ObservableObject {
         bannerQueue.removeAll()
         bannerQueueCount = 0
         isBannerHovered = false
-        openShade()
+        openShade(tab: .notifications)
     }
 
     func muteNotifications(for bundleID: String, appName: String) {
@@ -925,8 +957,9 @@ final class IslandState: ObservableObject {
         }
     }
 
-    func openShade(on displayID: CGDirectDisplayID? = nil) {
+    func openShade(on displayID: CGDirectDisplayID? = nil, tab: ShadeTab? = nil) {
         let target = resolvedTargetDisplay(preferred: displayID)
+        if let tab { shadeTab = tab }
         if isShadeOpen, activeDisplayID == target { return }
         toggleShade(on: target)
     }
@@ -935,6 +968,7 @@ final class IslandState: ObservableObject {
         isSizePreviewActive = false
         withAnimation(Motion.quick) { isShadeOpen = false }
         showMirror = false
+        shadeTab = .controls
     }
 
     // MARK: - Launcher
