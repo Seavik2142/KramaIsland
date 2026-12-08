@@ -11,6 +11,7 @@ enum IslandMode: Equatable {
     case activity    // a short live-activity HUD: charger, download, AirPods, timer done…
     case banner      // a notification dropped in
     case expanded    // hover: status, timer, next event, media card
+    case smartTiling // dragging a window onto the island: interactive layout picker & multi-window session
     case shade       // click: iOS/Android-style media + notification shade
     case launcher    // hotkey: Spotlight-style search
 }
@@ -30,12 +31,13 @@ struct IslandLayout: Equatable {
     var customHeight: CGFloat = IslandLayout.defaultShadeHeight
     var compactWidthOffset: CGFloat = 0
     var compactHeightOffset: CGFloat = 0
+    var smartTilingWidth: CGFloat = 668
 
     static let earWidth: CGFloat = 34
     static let nonNotchCompactWidth: CGFloat = 236
-    static let defaultShadeWidth: CGFloat = 416
-    static let defaultShadeHeight: CGFloat = 620
-    static let shadeWidth: CGFloat = 416
+    static let defaultShadeWidth: CGFloat = 720
+    static let defaultShadeHeight: CGFloat = 450
+    static let shadeWidth: CGFloat = 720
     static let launcherWidth: CGFloat = 600
 
     // Max heights of the open content below the notch; the black surface hugs the real content.
@@ -60,15 +62,15 @@ struct IslandLayout: Equatable {
 
     /// Clamped vertical height budget for the Shade's scrollable content area on `geo.screen`.
     func shadeScrollHeight(_ geo: NotchGeometry) -> CGFloat {
-        let maxOnScreen = max(240, geo.screen.visibleFrame.height - geo.notchHeight - 132)
-        return max(240, min(customHeight, maxOnScreen))
+        let maxOnScreen = max(220, geo.screen.visibleFrame.height - geo.notchHeight - 116)
+        return max(220, min(customHeight, maxOnScreen))
     }
 
     /// Clamped vertical height for the Launcher results list.
     func launcherListHeight(_ geo: NotchGeometry) -> CGFloat {
-        let scaled = customHeight * 0.62
+        let scaled = max(360, customHeight * 0.85)
         let maxOnScreen = max(220, geo.screen.visibleFrame.height - geo.notchHeight - 180)
-        return max(220, min(max(360, scaled), maxOnScreen))
+        return max(220, min(scaled, maxOnScreen))
     }
 
     /// Outward concave fillet where the island meets the top bezel.
@@ -88,6 +90,7 @@ struct IslandLayout: Equatable {
         case .faceScan: return 34
         case .volume: return 22
         case .activity: return 20
+        case .smartTiling: return 24
         default: return 28
         }
     }
@@ -97,6 +100,9 @@ struct IslandLayout: Equatable {
         let w = geo.notchWidth
         let maxScreenBody = max(360, geo.screen.frame.width - 48)
         let targetOpen = min(maxScreenBody, max(360, customWidth))
+        // Keep transient HUDs, notification banners, and hover readouts focused & sleek even when
+        // the Shade Control Center opens wide in landscape mode.
+        let compactOpen = min(maxScreenBody, min(max(396, targetOpen * 0.60), 456))
 
         switch mode {
         case .collapsed:
@@ -115,13 +121,19 @@ struct IslandLayout: Equatable {
         case .faceScan:
             return min(maxScreenBody, max(w + 54, 242))
         case .volume:
-            return min(targetOpen, max(w + 180, targetOpen * 0.88))
+            return min(compactOpen, max(w + 180, 384))
         case .activity:
-            return min(targetOpen, max(w + 220, targetOpen * 0.85))
-        case .banner, .expanded, .shade:
+            return min(compactOpen, max(w + 200, 384))
+        case .banner:
+            return compactOpen
+        case .expanded:
+            return min(maxScreenBody, showsMedia ? 412 : 368)
+        case .smartTiling:
+            return min(maxScreenBody, smartTilingWidth)
+        case .shade:
             return targetOpen
         case .launcher:
-            return min(maxScreenBody, max(Self.launcherWidth, targetOpen + 110))
+            return min(maxScreenBody, max(Self.launcherWidth, min(targetOpen, 720)))
         }
     }
 

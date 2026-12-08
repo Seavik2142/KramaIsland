@@ -239,7 +239,7 @@ struct MediaCard: View {
                 SourcePicker(sources: controller.sources, current: media, select: controller.select)
             }
         }
-        .islandCard(padding: 13, tint: ArtworkPalette.color(for: media.artwork))
+        .islandCard(padding: UI.cardPadding)
     }
 }
 
@@ -258,15 +258,14 @@ struct TransportButton: View {
             Image(systemName: symbol)
                 .font(.system(size: glyph, weight: filled ? .bold : .semibold))
                 .offset(x: symbol == "play.fill" ? glyph * 0.07 : 0)   // optical centre of the triangle
-                .foregroundStyle(filled ? Color.black : Color.white.opacity(hovering ? 1 : 0.88))
+                .foregroundStyle(filled ? UI.onActiveSurface : Color.white.opacity(hovering ? 1 : 0.86))
                 .frame(width: size, height: size)
                 .background(background, in: Circle())
-                .scaleEffect(filled && hovering ? 1.05 : 1)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MonoPressableButtonStyle())
         .onHover { hovering = $0 }
-        .animation(Motion.quick, value: hovering)
+        .animation(UI.smoothTransition, value: hovering)
     }
 
     private var background: Color {
@@ -322,42 +321,60 @@ struct ProgressStrip: View {
 
 // MARK: - Shade (notification-centre style)
 
-/// The large Now Playing card for the shade: artwork, title/artist, full-width scrubber, centred
-/// transport with a filled play button, and the global output-volume slider. The card is washed
-/// with the artwork's colour.
+/// Compact monochrome Now Playing & Audio surface for the Control Center Shade: artwork,
+/// track info, inline transport controls, multi-source switcher, seekable progress strip,
+/// CoreAudio volume slider, quick mic mute, and expandable audio device picker.
 struct ShadeMediaCard: View {
     let media: NowPlaying
     @ObservedObject var controller: MediaController
+    @ObservedObject private var volume = VolumeController.shared
+    @State private var showDevices = false
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 14) {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Button(action: controller.openPlayer) {
-                    ArtworkView(image: media.artwork, size: 64, radius: 14, fallbackIcon: media.icon)
-                        .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
+                    ArtworkView(image: media.artwork, size: 44, radius: 9, fallbackIcon: media.icon)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.65)
+                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MonoPressableButtonStyle())
                 .help("Open \(media.platformCaption)")
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text(media.title.isEmpty ? media.platformName : media.title)
-                        .font(UI.title(15))
+                        .font(UI.title(12.5))
+                        .foregroundStyle(UI.primaryText)
                         .lineLimit(1)
+                        .help(media.title.isEmpty ? media.platformName : media.title)
                     Text(media.subtitle.isEmpty ? media.platformCaption : media.subtitle)
-                        .font(UI.body(12))
+                        .font(UI.body(10.5))
                         .foregroundStyle(UI.secondaryText)
                         .lineLimit(1)
-                    HStack(spacing: 5) {
-                        Image(nsImage: media.icon).resizable().frame(width: 13, height: 13)
-                        Text(media.platformCaption).font(UI.caption(10))
+                    HStack(spacing: 4) {
+                        Image(nsImage: media.icon).resizable().frame(width: 10, height: 10)
+                        Text(media.platformCaption).font(UI.metaFont).lineLimit(1)
                         if media.isPlaying {
-                            LevelMeter(playing: true, tint: UI.secondaryText).scaleEffect(0.7)
+                            LevelMeter(playing: true, tint: UI.secondaryText).scaleEffect(0.58)
                         }
                     }
-                    .foregroundStyle(UI.secondaryText)
-                    .padding(.top, 3)
+                    .foregroundStyle(UI.tertiaryText)
+                    .padding(.top, 0.5)
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 4) {
+                    TransportButton(symbol: "backward.fill", glyph: 11, size: 26) { controller.previous() }
+                        .help("Previous track")
+                    TransportButton(symbol: media.isPlaying ? "pause.fill" : "play.fill", glyph: 12.5, size: 30, filled: true) {
+                        controller.togglePlayPause()
+                    }
+                    .help(media.isPlaying ? "Pause" : "Play")
+                    TransportButton(symbol: "forward.fill", glyph: 11, size: 26) { controller.next() }
+                        .help("Next track")
+                }
             }
 
             if controller.sources.count > 1 {
@@ -366,19 +383,36 @@ struct ShadeMediaCard: View {
 
             ProgressStrip(media: media, onSeek: controller.seek)
 
-            HStack(spacing: 26) {
-                Spacer()
-                TransportButton(symbol: "backward.fill", glyph: 17, size: 40) { controller.previous() }
-                TransportButton(symbol: media.isPlaying ? "pause.fill" : "play.fill", glyph: 18, size: 46, filled: true) {
-                    controller.togglePlayPause()
+            HStack(spacing: 6) {
+                VolumeSlider(volume: volume)
+                if volume.isMicMuteSupported {
+                    IconButton(
+                        symbol: volume.isMicMuted ? "mic.slash.fill" : "mic.fill",
+                        size: 20,
+                        tint: volume.isMicMuted ? UI.semanticCritical : nil,
+                        help: volume.isMicMuted ? "Unmute microphone (\(volume.inputDeviceName))" : "Mute microphone (\(volume.inputDeviceName))"
+                    ) {
+                        volume.toggleMicMute()
+                    }
                 }
-                TransportButton(symbol: "forward.fill", glyph: 17, size: 40) { controller.next() }
-                Spacer()
+                IconButton(
+                    symbol: "airplayaudio",
+                    size: 20,
+                    active: showDevices,
+                    help: "Select audio output & input devices"
+                ) {
+                    Feedback.tap()
+                    volume.refreshAudioDevices()
+                    withAnimation(UI.smoothTransition) { showDevices.toggle() }
+                }
             }
 
-            VolumeSlider(volume: VolumeController.shared)
+            if showDevices {
+                AudioDevicesDrawer(volume: volume)
+                    .transition(.opacity)
+            }
         }
-        .foregroundStyle(.white)
-        .islandCard(tint: ArtworkPalette.color(for: media.artwork))
+        .foregroundStyle(UI.primaryText)
+        .islandCard(padding: UI.cardPadding)
     }
 }

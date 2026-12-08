@@ -205,6 +205,8 @@ final class WindowManager: ObservableObject {
 
     /// Most recently active external apps (newest first), excluding KramaIsland itself.
     @Published private(set) var recentApps: [NSRunningApplication] = []
+    /// Identifier of the most recently applied snap zone or tile preset (for selected-state feedback).
+    @Published private(set) var lastAppliedLayoutID: String? = nil
 
     var targetApp: NSRunningApplication? {
         recentApps.first { !$0.isTerminated } ?? frontmostExternalApp()
@@ -292,6 +294,7 @@ final class WindowManager: ObservableObject {
         let target = zone.axFrame(in: screen, gap: gap)
         let ok = apply(frame: target, to: window, pid: app.processIdentifier)
         if ok {
+            lastAppliedLayoutID = "snap.\(zone.rawValue)"
             app.activate(options: [])
             Feedback.tap()
             announce(symbol: zone.symbol, title: zone.title, subtitle: app.localizedName ?? "Window")
@@ -310,6 +313,7 @@ final class WindowManager: ObservableObject {
         let ok = apply(frame: saved, to: window, pid: app.processIdentifier)
         if ok {
             previousFrames.removeValue(forKey: app.processIdentifier)
+            lastAppliedLayoutID = nil
             app.activate(options: [])
             Feedback.tap()
             announce(symbol: "arrow.uturn.backward", title: "Restored Window", subtitle: app.localizedName ?? "Window")
@@ -348,6 +352,7 @@ final class WindowManager: ObservableObject {
             app.activate(options: [])
         }
         guard !tiledNames.isEmpty else { return false }
+        lastAppliedLayoutID = "tile.\(preset.rawValue)"
         Feedback.tap()
         announce(symbol: preset.symbol, title: preset.title, subtitle: tiledNames.joined(separator: " · "))
         return true
@@ -378,6 +383,7 @@ final class WindowManager: ObservableObject {
         let target = cell.axFrame(in: screen, gap: gap)
         let ok = apply(frame: target, to: window, pid: app.processIdentifier)
         if ok {
+            lastAppliedLayoutID = "grid.\(totalRows)x\(totalCols)"
             app.activate(options: [])
             Feedback.tap()
             announce(symbol: "square.grid.3x2.fill", title: cell.title, subtitle: app.localizedName ?? "Window")
@@ -432,6 +438,7 @@ final class WindowManager: ObservableObject {
             app.activate(options: [])
         }
         guard !tiledNames.isEmpty else { return false }
+        lastAppliedLayoutID = "tile.customGrid"
         Feedback.tap()
         announce(
             symbol: "square.grid.3x2.fill",
@@ -667,95 +674,127 @@ struct WindowSnapCard: View {
     private var cols: Int { settings.clampedGridColumns }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Header with active target app + live R×C grid toggle + Restore / Center / Fill
-            HStack(spacing: 7) {
+        let activeID = manager.lastAppliedLayoutID
+        VStack(alignment: .leading, spacing: 8) {
+            // Header: active target app + monochrome R×C grid toggle + Restore / Center / Fill
+            HStack(spacing: 5) {
                 if let icon = manager.targetApp?.icon {
-                    Image(nsImage: icon).resizable().interpolation(.high).frame(width: 16, height: 16)
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 15, height: 15)
                 } else {
                     Image(systemName: "macwindow.on.rectangle")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(UI.secondaryText)
-                        .frame(width: 16, height: 16)
+                        .frame(width: 15, height: 15)
                 }
-                Text("WINDOW LAYOUT · \(targetName.uppercased())")
-                    .font(UI.eyebrow)
-                    .tracking(0.6)
-                    .foregroundStyle(UI.secondaryText)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text("WINDOW")
+                        .font(UI.sectionTitle)
+                        .tracking(0.6)
+                        .foregroundStyle(UI.secondaryText)
+                        .fixedSize()
+                    Text("·")
+                        .font(UI.sectionTitle)
+                        .foregroundStyle(UI.tertiaryText)
+                    Text(targetName)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(UI.primaryText.opacity(0.90))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .help("Target window: \(targetName)")
+
                 Spacer(minLength: 4)
 
                 Button {
-                    withAnimation(Motion.quick) { showGridBuilder.toggle() }
+                    Feedback.tap()
+                    withAnimation(UI.smoothTransition) { showGridBuilder.toggle() }
                 } label: {
-                    HStack(spacing: 3.5) {
+                    HStack(spacing: 3) {
                         Image(systemName: "square.grid.3x2.fill")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 8.5, weight: .semibold))
                         Text("\(rows)×\(cols)")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                         Image(systemName: showGridBuilder ? "chevron.up" : "chevron.down")
                             .font(.system(size: 7.5, weight: .bold))
                     }
-                    .foregroundStyle(showGridBuilder ? .white : UI.info)
+                    .foregroundStyle(showGridBuilder ? UI.onActiveSurface : Color.white.opacity(0.84))
                     .padding(.horizontal, 7)
-                    .frame(height: 22)
-                    .background(showGridBuilder ? UI.info.opacity(0.38) : UI.info.opacity(0.16), in: Capsule())
-                    .overlay(Capsule().strokeBorder(UI.info.opacity(showGridBuilder ? 0.65 : 0.30), lineWidth: 0.75))
+                    .frame(height: UI.compactButtonSize)
+                    .background(showGridBuilder ? UI.activeSurface : UI.controlFill, in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(
+                            showGridBuilder ? Color.clear : Color.white.opacity(0.08),
+                            lineWidth: 0.65
+                        )
+                    )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MonoPressableButtonStyle())
                 .help("Customize project grid Rows × Columns")
 
-                IconButton(symbol: "arrow.uturn.backward", size: 22, help: "Restore previous window size (⌃⌥⌫)") {
+                IconButton(symbol: "arrow.uturn.backward", size: UI.compactButtonSize, help: "Restore previous window size (⌃⌥⌫)") {
                     if manager.restore() { onApplied() }
                 }
-                IconButton(symbol: "rectangle.center.inset.filled", size: 22, help: "Center window (⌃⌥C)") {
+                IconButton(
+                    symbol: "rectangle.center.inset.filled",
+                    size: UI.compactButtonSize,
+                    active: activeID == "snap.\(WindowSnap.center.rawValue)",
+                    help: "Center window (⌃⌥C)"
+                ) {
                     if manager.snap(.center) { onApplied() }
                 }
-                IconButton(symbol: "arrow.up.left.and.arrow.down.right", size: 22, help: "Fill screen (⌃⌥↩)") {
+                IconButton(
+                    symbol: "arrow.up.left.and.arrow.down.right",
+                    size: UI.compactButtonSize,
+                    active: activeID == "snap.\(WindowSnap.maximize.rawValue)",
+                    help: "Fill screen (⌃⌥↩)"
+                ) {
                     if manager.snap(.maximize) { onApplied() }
                 }
             }
 
             if showGridBuilder {
                 customGridPanel
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
             } else {
-                // Visual Windows 11 Snap Layout thumbnails (click any zone to snap)
-                HStack(spacing: 8) {
+                // Visual Snap Layout thumbnails (click any zone to snap active window)
+                HStack(spacing: 6) {
                     // 1. 50 / 50 Split
-                    SnapDiagram {
-                        HStack(spacing: 3) {
-                            SnapZoneBox(snap: .leftHalf) { trigger($0) }
-                            SnapZoneBox(snap: .rightHalf) { trigger($0) }
+                    SnapDiagram(selected: activeID == "tile.\(MultiTilePreset.splitTwo.rawValue)") {
+                        HStack(spacing: 2.5) {
+                            SnapZoneBox(snap: .leftHalf, selected: activeID == "snap.\(WindowSnap.leftHalf.rawValue)") { trigger($0) }
+                            SnapZoneBox(snap: .rightHalf, selected: activeID == "snap.\(WindowSnap.rightHalf.rawValue)") { trigger($0) }
                         }
                     }
                     // 2. 2/3 + 1/3 Focus Split
-                    SnapDiagram {
+                    SnapDiagram(selected: activeID == "tile.\(MultiTilePreset.focusTwo.rawValue)") {
                         GeometryReader { geo in
-                            let gap: CGFloat = 3
+                            let gap: CGFloat = 2.5
                             let w = max(0, geo.size.width - gap)
                             HStack(spacing: gap) {
-                                SnapZoneBox(snap: .leftTwoThirds) { trigger($0) }
+                                SnapZoneBox(snap: .leftTwoThirds, selected: activeID == "snap.\(WindowSnap.leftTwoThirds.rawValue)") { trigger($0) }
                                     .frame(width: w * 0.65)
-                                SnapZoneBox(snap: .rightThird) { trigger($0) }
+                                SnapZoneBox(snap: .rightThird, selected: activeID == "snap.\(WindowSnap.rightThird.rawValue)") { trigger($0) }
                                     .frame(width: w * 0.35)
                             }
                         }
                     }
                     // 3. 3 Equal Columns
-                    SnapDiagram {
-                        HStack(spacing: 3) {
-                            SnapZoneBox(snap: .leftThird) { trigger($0) }
-                            SnapZoneBox(snap: .centerThird) { trigger($0) }
-                            SnapZoneBox(snap: .rightThird) { trigger($0) }
+                    SnapDiagram(selected: activeID == "tile.\(MultiTilePreset.threeColumns.rawValue)") {
+                        HStack(spacing: 2.5) {
+                            SnapZoneBox(snap: .leftThird, selected: activeID == "snap.\(WindowSnap.leftThird.rawValue)") { trigger($0) }
+                            SnapZoneBox(snap: .centerThird, selected: activeID == "snap.\(WindowSnap.centerThird.rawValue)") { trigger($0) }
+                            SnapZoneBox(snap: .rightThird, selected: activeID == "snap.\(WindowSnap.rightThird.rawValue)") { trigger($0) }
                         }
                     }
-                    // 4. Live Custom Rows × Columns Grid (mirrors Settings)
-                    SnapDiagram {
-                        VStack(spacing: rows >= 3 ? 2 : 3) {
+                    // 4. Live Custom Rows × Columns Grid
+                    SnapDiagram(selected: activeID == "tile.customGrid" || activeID == "grid.\(rows)x\(cols)") {
+                        VStack(spacing: rows >= 3 ? 2 : 2.5) {
                             ForEach(0..<rows, id: \.self) { r in
-                                HStack(spacing: cols >= 3 ? 2 : 3) {
+                                HStack(spacing: cols >= 3 ? 2 : 2.5) {
                                     ForEach(0..<cols, id: \.self) { c in
                                         GridCellBox(
                                             cell: WindowGridCell(row: r, col: c, rows: rows, cols: cols),
@@ -769,32 +808,47 @@ struct WindowSnapCard: View {
                         }
                     }
                 }
-                .frame(height: 44)
+                .frame(height: 40)
             }
 
-            // One-click Multi-App Workspace Tiling row
-            HStack(spacing: 6) {
-                MultiTilePill(symbol: MultiTilePreset.splitTwo.symbol, label: "2 Split", help: MultiTilePreset.splitTwo.title) {
+            // Consistent equal-width Multi-App Workspace Tiling presets
+            HStack(spacing: 5) {
+                MultiTilePill(
+                    symbol: MultiTilePreset.splitTwo.symbol,
+                    label: "2 Split",
+                    selected: activeID == "tile.\(MultiTilePreset.splitTwo.rawValue)",
+                    help: MultiTilePreset.splitTwo.title
+                ) {
                     if manager.tile(.splitTwo) { onApplied() }
                 }
-                MultiTilePill(symbol: MultiTilePreset.focusTwo.symbol, label: "2 Focus", help: MultiTilePreset.focusTwo.title) {
+                MultiTilePill(
+                    symbol: MultiTilePreset.focusTwo.symbol,
+                    label: "2 Focus",
+                    selected: activeID == "tile.\(MultiTilePreset.focusTwo.rawValue)",
+                    help: MultiTilePreset.focusTwo.title
+                ) {
                     if manager.tile(.focusTwo) { onApplied() }
                 }
-                MultiTilePill(symbol: MultiTilePreset.threeColumns.symbol, label: "3 Cols", help: MultiTilePreset.threeColumns.title) {
+                MultiTilePill(
+                    symbol: MultiTilePreset.threeColumns.symbol,
+                    label: "3 Cols",
+                    selected: activeID == "tile.\(MultiTilePreset.threeColumns.rawValue)",
+                    help: MultiTilePreset.threeColumns.title
+                ) {
                     if manager.tile(.threeColumns) { onApplied() }
                 }
                 MultiTilePill(
                     symbol: "square.grid.3x2.fill",
                     label: "\(rows)×\(cols) Grid",
-                    highlighted: true,
-                    help: "Tile up to \(rows * cols) project windows into \(rows) rows × \(cols) columns (⌃⌥G)"
+                    selected: activeID == "tile.customGrid",
+                    help: "Tile up to \(rows * cols) windows into \(rows) rows × \(cols) columns (⌃⌥G)"
                 ) {
                     if manager.tileCustomGrid() { onApplied() }
                 }
             }
         }
-        .foregroundStyle(.white)
-        .islandCard(padding: 12)
+        .foregroundStyle(UI.primaryText)
+        .islandCard(padding: UI.cardPadding)
     }
 
     /// Expanded interactive project-grid controls inside the Shade: live Row/Column steppers
@@ -898,34 +952,44 @@ struct WindowSnapCard: View {
 }
 
 private struct SnapDiagram<Content: View>: View {
+    var selected: Bool = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         content()
-            .padding(4)
+            .padding(3.5)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75))
+            .background(
+                selected ? UI.tileActiveFill : UI.tileFill,
+                in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+                    .strokeBorder(selected ? UI.tileActiveStroke : UI.tileStroke, lineWidth: 0.75)
+            )
     }
 }
 
 private struct SnapZoneBox: View {
     let snap: WindowSnap
+    var selected: Bool = false
     let action: (WindowSnap) -> Void
     @State private var hovering = false
 
     var body: some View {
         Button { action(snap) } label: {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(hovering ? UI.info : Color.white.opacity(0.18))
-                .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .strokeBorder(hovering ? Color.white.opacity(0.45) : Color.clear, lineWidth: 0.75))
+            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                .fill(hovering ? UI.activeSurface : (selected ? Color.white.opacity(0.62) : Color.white.opacity(0.16)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .strokeBorder(hovering || selected ? Color.white.opacity(0.45) : Color.clear, lineWidth: 0.65)
+                )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MonoPressableButtonStyle())
         .onHover { hovering = $0 }
-        .animation(Motion.quick, value: hovering)
+        .animation(UI.smoothTransition, value: hovering)
         .help(snap.title)
+        .accessibilityLabel(snap.title)
     }
 }
 
@@ -938,65 +1002,64 @@ private struct GridCellBox: View {
     var body: some View {
         Button { action(cell) } label: {
             ZStack {
-                RoundedRectangle(cornerRadius: compact ? 3 : 6, style: .continuous)
-                    .fill(hovering ? UI.info : Color.white.opacity(compact ? 0.18 : 0.14))
-                    .overlay(RoundedRectangle(cornerRadius: compact ? 3 : 6, style: .continuous)
-                        .strokeBorder(hovering ? Color.white.opacity(0.50) : Color.white.opacity(0.06), lineWidth: 0.75))
+                RoundedRectangle(cornerRadius: compact ? 3 : 5.5, style: .continuous)
+                    .fill(hovering ? UI.activeSurface : Color.white.opacity(compact ? 0.16 : 0.12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: compact ? 3 : 5.5, style: .continuous)
+                            .strokeBorder(hovering ? Color.white.opacity(0.45) : UI.tileStroke, lineWidth: 0.65)
+                    )
                 if !compact {
                     Text(cell.label)
                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(hovering ? .white : .white.opacity(0.65))
+                        .foregroundStyle(hovering ? UI.onActiveSurface : UI.secondaryText)
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MonoPressableButtonStyle())
         .onHover { hovering = $0 }
-        .animation(Motion.quick, value: hovering)
+        .animation(UI.smoothTransition, value: hovering)
         .help("Snap active window to \(cell.title)")
+        .accessibilityLabel("Snap to \(cell.title)")
     }
 }
 
 private struct MultiTilePill: View {
     let symbol: String
     let label: String
-    var highlighted: Bool = false
+    var selected: Bool = false
     let help: String
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3.5) {
                 Image(systemName: symbol)
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(hovering || highlighted ? .white : UI.info)
                 Text(label)
                     .font(.system(size: 10, weight: .semibold))
                     .monospacedDigit()
                     .lineLimit(1)
             }
-            .foregroundStyle(.white.opacity(hovering || highlighted ? 1 : 0.88))
+            .foregroundStyle(selected ? UI.onActiveSurface : (hovering ? UI.primaryText : Color.white.opacity(0.84)))
             .frame(maxWidth: .infinity)
-            .frame(height: 26)
+            .frame(height: UI.presetHeight)
             .background(
-                hovering
-                    ? UI.info.opacity(0.36)
-                    : (highlighted ? UI.info.opacity(0.20) : UI.controlFill),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                selected ? (hovering ? UI.activeSurfaceHover : UI.activeSurface)
+                    : (hovering ? UI.controlHoverFill : UI.tileFill),
+                in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
             )
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    hovering
-                        ? UI.info.opacity(0.65)
-                        : (highlighted ? UI.info.opacity(0.35) : Color.white.opacity(0.06)),
-                    lineWidth: 0.75
-                ))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+                    .strokeBorder(selected ? Color.clear : (hovering ? Color.white.opacity(0.16) : UI.tileStroke), lineWidth: 0.65)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MonoPressableButtonStyle())
         .onHover { hovering = $0 }
-        .animation(Motion.quick, value: hovering)
+        .animation(UI.smoothTransition, value: hovering)
         .help(help)
+        .accessibilityLabel(help)
     }
 }

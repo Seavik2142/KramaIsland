@@ -12,6 +12,15 @@ import SwiftUI
 ///   its original Volume OSD when KramaIsland is active.
 /// - Drives the Dynamic Island's interactive `VolumeHUDView`, `InlineVolumeRow`, and Shade sliders
 ///   at 120 fps with smooth spring interpolation and elastic limit feedback.
+/// Represents a selectable CoreAudio output or input device on macOS.
+struct AudioDeviceItem: Identifiable, Equatable {
+    let id: AudioObjectID
+    let name: String
+    let symbol: String
+    let isOutput: Bool
+    let isDefault: Bool
+}
+
 final class VolumeController: ObservableObject {
     static let shared = VolumeController()
 
@@ -22,6 +31,11 @@ final class VolumeController: ObservableObject {
     @Published private(set) var isControlSupported: Bool = true
     @Published private(set) var deviceName: String = "Output"
     @Published private(set) var deviceSymbol: String = "speaker.wave.2.fill"
+    @Published private(set) var outputDevices: [AudioDeviceItem] = []
+    @Published private(set) var inputDevices: [AudioDeviceItem] = []
+    @Published private(set) var inputDeviceName: String = "Microphone"
+    @Published private(set) var isMicMuted: Bool = false
+    @Published private(set) var isMicMuteSupported: Bool = false
     @Published private(set) var isHUDVisible: Bool = false
     @Published private(set) var isInterceptingKeys: Bool = false
     /// Incremented when the user hits the 0% or 100% cap so the bar performs a crisp elastic nudge.
@@ -48,8 +62,13 @@ final class VolumeController: ObservableObject {
 
     private var started = false
     private var outputDevice: AudioObjectID = kAudioObjectUnknown
+    private var inputDevice: AudioObjectID = kAudioObjectUnknown
     private var defaultDeviceBlock: AudioObjectPropertyListenerBlock?
+    private var defaultInputBlock: AudioObjectPropertyListenerBlock?
+    private var devicesListBlock: AudioObjectPropertyListenerBlock?
     private var deviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var inputDeviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var lastNonZeroMicVolume: Float32 = 0.75
 
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
@@ -83,6 +102,8 @@ final class VolumeController: ObservableObject {
         started = true
         installSystemDeviceListener()
         bindDefaultOutputDevice(announce: false)
+        bindDefaultInputDevice()
+        refreshAudioDevices()
         syncEventTap()
     }
 
@@ -91,6 +112,7 @@ final class VolumeController: ObservableObject {
         started = false
         stopEventTap()
         removeDeviceListeners()
+        removeInputDeviceListeners()
         removeSystemDeviceListener()
         hideWork?.cancel()
         hideWork = nil
@@ -263,6 +285,138 @@ final class VolumeController: ObservableObject {
         }
         tapHaptic(.levelChange)
         if showHUD { presentHUD() }
+    }
+
+    /// Switches the system default CoreAudio output device immediately.
+    func selectOutputDevice(_ deviceID: AudioObjectID) {
+        var dev = deviceID
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let size = UInt32(MemoryLayout<AudioObjectID>.size)
+        if AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, size, &dev) == noErr {
+            tapHaptic(.alignment)
+            bindDefaultOutputDevice(announce: false)
+            refreshAudioDevices()
+        }
+    }
+
+    /// Switches the system default CoreAudio input device immediately.
+    func selectInputDevice(_ deviceID: AudioObjectID) {
+        var dev = deviceID
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let size = UInt32(MemoryLayout<AudioObjectID>.size)
+        if AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, size, &dev) == noErr {
+            tapHaptic(.alignment)
+            bindDefaultInputDevice()
+            refreshAudioDevices()
+        }
+    }
+
+    /// Toggles system default microphone mute via CoreAudio (`kAudioDevicePropertyMute` with
+    /// input scalar gain fallback for USB microphones that only expose gain).
+    func toggleMicMute() {
+        guard inputDevice != kAudioObjectUnknown else { return }
+        let targetMute = !isMicMuted
+
+        var muteAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        if AudioObjectHasProperty(inputDevice, &muteAddr),
+           AudioObjectIsPropertySettable(inputDevice, &muteAddr, &settable) == noErr,
+           settable.boolValue {
+            var val: UInt32 = targetMute ? 1 : 0
+            AudioObjectSetPropertyData(inputDevice, &muteAddr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &val)
+            isMicMuted = targetMute
+            tapHaptic(.levelChange)
+            return
+        }
+
+        // Fallback: mute via input scalar volume (save & restore previous gain)
+        var volAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectHasProperty(inputDevice, &volAddr),
+           AudioObjectIsPropertySettable(inputDevice, &volAddr, &settable) == noErr,
+           settable.boolValue {
+            if targetMute {
+                var current: Float32 = 0.75
+                var sz = UInt32(MemoryLayout<Float32>.size)
+                if AudioObjectGetPropertyData(inputDevice, &volAddr, 0, nil, &sz, &current) == noErr, current > 0.02 {
+                    lastNonZeroMicVolume = current
+                }
+                var zero: Float32 = 0
+                AudioObjectSetPropertyData(inputDevice, &volAddr, 0, nil, UInt32(MemoryLayout<Float32>.size), &zero)
+                isMicMuted = true
+                tapHaptic(.levelChange)
+            } else {
+                var restore = max(0.25, lastNonZeroMicVolume)
+                AudioObjectSetPropertyData(inputDevice, &volAddr, 0, nil, UInt32(MemoryLayout<Float32>.size), &restore)
+                isMicMuted = false
+                tapHaptic(.levelChange)
+            }
+        }
+    }
+
+    /// Re-scans all CoreAudio output & input devices and updates live mic mute state.
+    func refreshAudioDevices() {
+        let currentOut = readDefaultOutputDevice()
+        let currentIn = readDefaultInputDevice()
+
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var propSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &propSize) == noErr,
+              propSize > 0 else { return }
+        let count = Int(propSize) / MemoryLayout<AudioObjectID>.size
+        var ids = [AudioObjectID](repeating: kAudioObjectUnknown, count: count)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &propSize, &ids) == noErr else {
+            return
+        }
+
+        var outs: [AudioDeviceItem] = []
+        var ins: [AudioDeviceItem] = []
+        for id in ids where id != kAudioObjectUnknown {
+            let name = readDeviceName(id)
+            // Hide internal system aggregate / CADefaultDeviceAggregate virtual devices
+            if name.hasPrefix("CADefaultDeviceAggregate") || name.isEmpty { continue }
+            let transport = readTransportType(id)
+            if hasStreams(id, scope: kAudioDevicePropertyScopeOutput) {
+                outs.append(AudioDeviceItem(
+                    id: id,
+                    name: name,
+                    symbol: Self.symbol(for: name, transport: transport),
+                    isOutput: true,
+                    isDefault: id == currentOut
+                ))
+            }
+            if hasStreams(id, scope: kAudioDevicePropertyScopeInput) {
+                ins.append(AudioDeviceItem(
+                    id: id,
+                    name: name,
+                    symbol: Self.inputSymbol(for: name, transport: transport),
+                    isOutput: false,
+                    isDefault: id == currentIn
+                ))
+            }
+        }
+        outputDevices = outs
+        inputDevices = ins
+        refreshMicFromHardware()
     }
 
     // MARK: - HUD Visibility & Interaction
@@ -481,21 +635,199 @@ final class VolumeController: ObservableObject {
         )
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             self?.bindDefaultOutputDevice(announce: false)
+            self?.refreshAudioDevices()
         }
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, block) == noErr {
             defaultDeviceBlock = block
         }
-    }
 
-    private func removeSystemDeviceListener() {
-        guard let block = defaultDeviceBlock else { return }
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+        var inAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, block)
-        defaultDeviceBlock = nil
+        let inBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.bindDefaultInputDevice()
+            self?.refreshAudioDevices()
+        }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &inAddr, .main, inBlock) == noErr {
+            defaultInputBlock = inBlock
+        }
+
+        var listAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let listBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.refreshAudioDevices()
+        }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &listAddr, .main, listBlock) == noErr {
+            devicesListBlock = listBlock
+        }
+    }
+
+    private func removeSystemDeviceListener() {
+        if let block = defaultDeviceBlock {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, block)
+            defaultDeviceBlock = nil
+        }
+        if let block = defaultInputBlock {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, block)
+            defaultInputBlock = nil
+        }
+        if let block = devicesListBlock {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDevices,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, block)
+            devicesListBlock = nil
+        }
+    }
+
+    private func bindDefaultInputDevice() {
+        let dev = readDefaultInputDevice()
+        if dev != inputDevice {
+            removeInputDeviceListeners()
+            inputDevice = dev
+            if dev != kAudioObjectUnknown {
+                installInputDeviceListeners(on: dev)
+            }
+        }
+        refreshMicFromHardware()
+    }
+
+    private func installInputDeviceListeners(on device: AudioObjectID) {
+        let addresses: [AudioObjectPropertyAddress] = [
+            AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute,
+                mScope: kAudioDevicePropertyScopeInput,
+                mElement: kAudioObjectPropertyElementMain
+            ),
+            AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeInput,
+                mElement: kAudioObjectPropertyElementMain
+            ),
+        ]
+        for var addr in addresses where AudioObjectHasProperty(device, &addr) {
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                self?.refreshMicFromHardware()
+            }
+            if AudioObjectAddPropertyListenerBlock(device, &addr, .main, block) == noErr {
+                inputDeviceListeners.append((addr, block))
+            }
+        }
+    }
+
+    private func removeInputDeviceListeners() {
+        guard inputDevice != kAudioObjectUnknown else {
+            inputDeviceListeners.removeAll()
+            return
+        }
+        for (addr, block) in inputDeviceListeners {
+            var mutable = addr
+            AudioObjectRemovePropertyListenerBlock(inputDevice, &mutable, .main, block)
+        }
+        inputDeviceListeners.removeAll()
+    }
+
+    private func refreshMicFromHardware() {
+        guard inputDevice != kAudioObjectUnknown else {
+            isMicMuteSupported = false
+            isMicMuted = false
+            inputDeviceName = "No Microphone"
+            return
+        }
+        inputDeviceName = readDeviceName(inputDevice)
+        var muteAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        if AudioObjectHasProperty(inputDevice, &muteAddr),
+           AudioObjectIsPropertySettable(inputDevice, &muteAddr, &settable) == noErr,
+           settable.boolValue {
+            isMicMuteSupported = true
+            var val: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            if AudioObjectGetPropertyData(inputDevice, &muteAddr, 0, nil, &size, &val) == noErr {
+                isMicMuted = (val != 0)
+            }
+            return
+        }
+        var volAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectHasProperty(inputDevice, &volAddr),
+           AudioObjectIsPropertySettable(inputDevice, &volAddr, &settable) == noErr,
+           settable.boolValue {
+            isMicMuteSupported = true
+            var vol: Float32 = 0.75
+            var size = UInt32(MemoryLayout<Float32>.size)
+            if AudioObjectGetPropertyData(inputDevice, &volAddr, 0, nil, &size, &vol) == noErr {
+                if vol > 0.02 { lastNonZeroMicVolume = vol }
+                isMicMuted = (vol <= 0.01)
+            }
+            return
+        }
+        isMicMuteSupported = false
+    }
+
+    private func readDefaultInputDevice() -> AudioObjectID {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dev = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr else {
+            return kAudioObjectUnknown
+        }
+        return dev
+    }
+
+    private func hasStreams(_ device: AudioObjectID, scope: AudioObjectPropertyScope) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var propSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &propSize) == noErr,
+              propSize >= UInt32(MemoryLayout<AudioBufferList>.size) else { return false }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(propSize), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(device, &addr, 0, nil, &propSize, raw) == noErr else { return false }
+        let listPtr = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return listPtr.contains { $0.mNumberChannels > 0 }
+    }
+
+    private static func inputSymbol(for name: String, transport: UInt32) -> String {
+        let lower = name.lowercased()
+        if lower.contains("airpods pro") { return "airpodspro" }
+        if lower.contains("airpods max") { return "airpodsmax" }
+        if lower.contains("airpods") { return "airpods" }
+        if lower.contains("iphone") { return "iphone" }
+        if lower.contains("headset") || lower.contains("headphone") { return "headphones" }
+        if transport == kAudioDeviceTransportTypeBuiltIn { return "mic.fill" }
+        return "mic.circle.fill"
     }
 
     private func bindDefaultOutputDevice(announce: Bool) {
@@ -1058,39 +1390,181 @@ struct InlineVolumeRow: View {
     }
 }
 
-/// Dedicated Sound & Volume card shown in the Shade when no Now Playing card is active, so users
-/// always have smooth volume & output control inside the Dynamic Island.
+/// Compact Apple Native monochrome Sound & Volume surface shown in the Shade when no media is
+/// playing, with quick Mic Mute and an expandable CoreAudio Output & Input device switcher.
 struct ShadeVolumeCard: View {
     @ObservedObject var volume: VolumeController
+    @State private var showDevices = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: volume.deviceSymbol)
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(UI.secondaryText)
                 Text(volume.deviceName.uppercased())
-                    .font(UI.eyebrow)
+                    .font(UI.sectionTitle)
                     .tracking(0.6)
                     .foregroundStyle(UI.secondaryText)
                     .lineLimit(1)
-                Spacer(minLength: 6)
+                    .help(volume.deviceName)
+                Spacer(minLength: 4)
                 Text(volume.isControlSupported
                      ? (volume.isMuted ? "Muted" : "\(Int((volume.effectiveVolume * 100).rounded()))%")
                      : "Fixed")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(volume.isMuted ? UI.danger : .white.opacity(0.86))
+                    .foregroundStyle(volume.isMuted ? UI.semanticCritical : UI.primaryText.opacity(0.88))
                     .contentTransition(.numericText())
+
+                if volume.isMicMuteSupported {
+                    IconButton(
+                        symbol: volume.isMicMuted ? "mic.slash.fill" : "mic.fill",
+                        size: 20,
+                        tint: volume.isMicMuted ? UI.semanticCritical : nil,
+                        help: volume.isMicMuted ? "Unmute microphone (\(volume.inputDeviceName))" : "Mute microphone (\(volume.inputDeviceName))"
+                    ) {
+                        volume.toggleMicMute()
+                    }
+                }
+
+                if volume.outputDevices.count + volume.inputDevices.count > 0 {
+                    Button {
+                        Feedback.tap()
+                        volume.refreshAudioDevices()
+                        withAnimation(UI.smoothTransition) { showDevices.toggle() }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "airplayaudio")
+                                .font(.system(size: 9, weight: .semibold))
+                            Image(systemName: showDevices ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 7.5, weight: .bold))
+                        }
+                        .foregroundStyle(showDevices ? UI.onActiveSurface : UI.secondaryText)
+                        .padding(.horizontal, 6.5)
+                        .frame(height: 20)
+                        .background(showDevices ? UI.activeSurface : UI.controlFill, in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(MonoPressableButtonStyle())
+                    .help("Select audio output & input devices")
+                    .accessibilityLabel("Audio output and input devices")
+                }
             }
             VolumeSlider(volume: volume)
+
+            if showDevices {
+                AudioDevicesDrawer(volume: volume)
+                    .transition(.opacity)
+            }
         }
-        .islandCard(padding: 12)
+        .islandCard(padding: UI.cardPadding)
     }
 }
 
-/// Smooth CoreAudio output-volume slider shared by `ShadeMediaCard`, `ShadeVolumeCard`, and
-/// `InlineVolumeRow`. Supports click-to-mute on the left speaker icon and 120 fps dragging.
+/// Expandable monochrome CoreAudio Output & Input device switcher shared by `ShadeVolumeCard` and `ShadeMediaCard`.
+struct AudioDevicesDrawer: View {
+    @ObservedObject var volume: VolumeController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HairlineDivider()
+
+            if !volume.outputDevices.isEmpty {
+                VStack(alignment: .leading, spacing: 3.5) {
+                    Text("OUTPUT")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundStyle(UI.tertiaryText)
+                    ForEach(volume.outputDevices) { dev in
+                        deviceRow(dev) { volume.selectOutputDevice(dev.id) }
+                    }
+                }
+            }
+
+            if !volume.inputDevices.isEmpty {
+                VStack(alignment: .leading, spacing: 3.5) {
+                    HStack {
+                        Text("INPUT")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(UI.tertiaryText)
+                        Spacer()
+                        if volume.isMicMuteSupported {
+                            Button {
+                                volume.toggleMicMute()
+                            } label: {
+                                CompactStatusPill(
+                                    symbol: volume.isMicMuted ? "mic.slash.fill" : "mic.fill",
+                                    text: volume.isMicMuted ? "Muted" : "Live",
+                                    dotColor: volume.isMicMuted ? UI.semanticCritical : UI.semanticPositive,
+                                    emphasized: volume.isMicMuted
+                                )
+                            }
+                            .buttonStyle(MonoPressableButtonStyle())
+                            .help("Toggle microphone mute")
+                        }
+                    }
+                    ForEach(volume.inputDevices) { dev in
+                        deviceRow(dev) { volume.selectInputDevice(dev.id) }
+                    }
+                }
+            }
+        }
+        .padding(.top, 1)
+    }
+
+    private func deviceRow(_ dev: AudioDeviceItem, action: @escaping () -> Void) -> some View {
+        AudioDeviceRowView(device: dev, action: action)
+    }
+}
+
+private struct AudioDeviceRowView: View {
+    let device: AudioDeviceItem
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: device.symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(device.isDefault ? UI.primaryText : UI.secondaryText)
+                    .frame(width: 15)
+                Text(device.name)
+                    .font(.system(size: 10.5, weight: device.isDefault ? .semibold : .regular))
+                    .foregroundStyle(device.isDefault || hovering ? UI.primaryText : Color.white.opacity(0.76))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if device.isDefault {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(UI.primaryText)
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4.5)
+            .background(
+                device.isDefault
+                    ? (hovering ? UI.tileActiveHoverFill : UI.tileActiveFill)
+                    : (hovering ? UI.tileHoverFill : Color.white.opacity(0.03)),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(device.isDefault ? UI.tileActiveStroke : Color.clear, lineWidth: 0.65)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(MonoPressableButtonStyle())
+        .onHover { hovering = $0 }
+        .animation(UI.smoothTransition, value: hovering)
+        .help("Switch to \(device.name)")
+    }
+}
+
+/// Smooth monochrome CoreAudio output-volume slider shared by `ShadeMediaCard`, `ShadeVolumeCard`,
+/// and `InlineVolumeRow`. Supports click-to-mute and reduced-motion-safe drag scrubbing.
 struct VolumeSlider: View {
     @ObservedObject var volume: VolumeController
     var compact: Bool = false
@@ -1098,37 +1572,38 @@ struct VolumeSlider: View {
     @State private var dragging = false
 
     var body: some View {
-        HStack(spacing: compact ? 8 : 10) {
+        HStack(spacing: compact ? 8 : 9) {
             if !compact {
                 Button { volume.toggleMute(showHUD: false) } label: {
                     Image(systemName: volume.isMuted || volume.volume <= 0.001 ? "speaker.slash.fill" : "speaker.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(volume.isMuted ? UI.danger : UI.secondaryText)
-                        .frame(width: 16, height: 16)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(volume.isMuted ? UI.semanticCritical : UI.secondaryText)
+                        .frame(width: 15, height: 15)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help(volume.isMuted ? "Unmute" : "Mute")
+                .buttonStyle(MonoPressableButtonStyle())
+                .help(volume.isMuted ? "Unmute output" : "Mute output")
+                .accessibilityLabel(volume.isMuted ? "Unmute" : "Mute")
             }
 
             GeometryReader { geo in
                 let w = max(1, geo.size.width)
                 let x = w * CGFloat(min(max(volume.effectiveVolume, 0), 1))
-                let barHeight: CGFloat = (hovering || dragging) ? 6 : 4
+                let barHeight: CGFloat = (hovering || dragging) && volume.isControlSupported ? 5.5 : 3.5
                 ZStack(alignment: .leading) {
                     Capsule().fill(UI.track).frame(height: barHeight)
                     Capsule()
-                        .fill(volume.isMuted ? Color.white.opacity(0.32) : Color.white.opacity(0.92))
+                        .fill(volume.isMuted ? Color.white.opacity(0.30) : UI.trackFill)
                         .frame(width: max(0, x), height: barHeight)
                     Circle()
-                        .fill(.white)
-                        .frame(width: 12, height: 12)
-                        .offset(x: min(max(0, x - 6), w - 12))
+                        .fill(Color.white)
+                        .frame(width: 11, height: 11)
+                        .offset(x: min(max(0, x - 5.5), w - 11))
                         .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
                         .opacity((hovering || dragging) && volume.isControlSupported ? 1 : 0)
                 }
                 .frame(maxHeight: .infinity)
-                .contentShape(Rectangle().inset(by: -8))
+                .contentShape(Rectangle().inset(by: -7))
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
@@ -1138,25 +1613,30 @@ struct VolumeSlider: View {
                         }
                         .onEnded { _ in dragging = false }
                 )
-                .animation(.interactiveSpring(response: 0.14, dampingFraction: 0.88), value: volume.effectiveVolume)
+                .animation(
+                    Motion.reduce ? .linear(duration: 0.06) : .easeOut(duration: 0.10),
+                    value: volume.effectiveVolume
+                )
             }
             .frame(height: 14)
             .onHover { hovering = $0 }
-            .animation(Motion.quick, value: hovering)
+            .animation(UI.smoothTransition, value: hovering)
 
             if !compact {
                 Button { volume.step(up: true, showHUD: false) } label: {
                     Image(systemName: "speaker.wave.3.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(UI.secondaryText)
-                        .frame(width: 16, height: 16)
+                        .frame(width: 15, height: 15)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MonoPressableButtonStyle())
                 .help("Increase volume")
+                .accessibilityLabel("Increase volume")
             }
         }
-        .opacity(volume.isControlSupported ? 1 : 0.45)
+        .opacity(volume.isControlSupported ? 1 : 0.44)
+        .accessibilityElement(children: .contain)
     }
 }
 

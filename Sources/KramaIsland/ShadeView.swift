@@ -1,9 +1,12 @@
 import Combine
 import SwiftUI
 
-/// The notification-shade content, drawn directly on the island's black surface: a grabber, the
-/// clock, quick toggles, timer, next event, Now Playing, shelf, clipboard, then app-grouped
-/// notifications.
+/// Apple Native Monochrome Horizontal Control Center rendered inside the Dynamic Island.
+///
+/// Organizes controls into a compact header (`Controls` | `Shelf` | `Inbox`), two balanced columns
+/// in horizontal mode (`>= 540 pt`) with graceful single-column fallback, shared visual surfaces
+/// instead of fragmented micro-cards, and an expandable `More Controls` disclosure so secondary
+/// hardware and productivity controls stay 1 click away without overcrowding the primary view.
 struct ShadeContent: View {
     @ObservedObject var state: IslandState
     @ObservedObject var settings = AppSettings.shared
@@ -13,10 +16,21 @@ struct ShadeContent: View {
     @ObservedObject var calendar: CalendarModule
     @ObservedObject var faceScan: FaceScanEngine
     @ObservedObject var status: SystemStatus
+    @ObservedObject private var brightness = DisplayBrightnessController.shared
+    @ObservedObject private var keyboardLight = KeyboardBacklightController.shared
+    @ObservedObject private var bluetooth = BluetoothControlManager.shared
+    @ObservedObject private var networkVPN = NetworkAndVPNMonitor.shared
+    @ObservedObject private var quickFiles = QuickFilesStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     @State private var now = Date()
     @State private var copied: String?
     @State private var resizeHovering = false
     @State private var resizeStartSize: CGSize?
+    @State private var contentHeight: CGFloat = 300
+    @State private var showBatteryDetails = false
+    @State private var showMoreControls = false
+    @State private var showBluetoothDevices = false
     private let clock = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     init(state: IslandState) {
@@ -32,153 +46,553 @@ struct ShadeContent: View {
         settings.faceScanEnabled && settings.faceScanPrivacyLock && !faceScan.isPrivacyUnlocked
     }
 
+    private var availableTabs: [ShadeTab] {
+        var tabs: [ShadeTab] = [.controls, .shelf]
+        if settings.notificationsEnabled { tabs.append(.notifications) }
+        return tabs
+    }
+
+    private var effectiveTab: ShadeTab {
+        availableTabs.contains(state.shadeTab) ? state.shadeTab : .controls
+    }
+
+    private var transitionAnimation: Animation {
+        (reduceMotion || Motion.reduce) ? .easeInOut(duration: 0.10) : Motion.quick
+    }
+
     var body: some View {
         let activeDisplayID = state.activeDisplayID
         let activeGeo = state.geometry(for: activeDisplayID)
         let activeLayout = state.layout(for: activeDisplayID)
         let activeSize = settings.sizeProfile(forDisplayID: activeDisplayID)
-        VStack(spacing: 12) {
-            grabber
-            header
-            let scrollH = activeLayout.shadeScrollHeight(activeGeo)
-            let isTallerThanDefault = activeSize.clampedHeight > IslandLayout.defaultShadeHeight + 1
+        let bodyW = activeLayout.bodyWidth(activeGeo)
+        let isHorizontal = bodyW >= 540
+        let scrollH = activeLayout.shadeScrollHeight(activeGeo)
+        let isTallerThanDefault = activeSize.clampedHeight > IslandLayout.defaultShadeHeight + 1
+
+        VStack(spacing: 8) {
+            headerBar(isHorizontal: isHorizontal)
+
+            if !isHorizontal, availableTabs.count > 1 {
+                tabSegmentedBar
+            }
+
             ScrollView {
-                VStack(spacing: UI.stack) {
-                    if settings.quickTogglesEnabled { QuickTogglesRow(state: state) }
-                    if settings.windowSnapEnabled {
-                        WindowSnapCard(manager: state.windowManager) { state.closeShade() }
-                    }
-                    if state.showMirror {
-                        CameraMirrorView()
-                            .frame(height: 190)
-                            .clipShape(RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
-                                .strokeBorder(UI.cardEdge, lineWidth: 1))
-                            .transition(.opacity)
-                    }
-                    if settings.timerEnabled { TimerCard(engine: state.timer) }
-                    if settings.batteryAlertsEnabled, status.battery.hasInternalBattery {
-                        shadeBatteryCard
-                    }
-                    if settings.calendarEnabled { CalendarRow(calendar: calendar) }
-                    if let media = state.media {
-                        ShadeMediaCard(media: media, controller: state.mediaController)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                    } else if settings.volumeHUDEnabled {
-                        ShadeVolumeCard(volume: state.volume)
-                    }
-                    if settings.airDropEnabled || settings.shelfEnabled {
-                        ShelfStrip(shelf: shelf) { state.closeShade() }
-                    }
-                    if isPrivateLocked {
-                        facePrivacyGateCard
-                    } else {
-                        if settings.clipboardEnabled { clipboardSection }
-                        if state.hasNotifications {
-                            NotificationHubSection(state: state)
-                        } else if state.media == nil, !state.showMirror {
-                            empty
-                        }
+                Group {
+                    switch effectiveTab {
+                    case .controls:
+                        controlsWorkspace(isHorizontal: isHorizontal)
+                    case .shelf:
+                        shelfAndClipboardWorkspace(isHorizontal: isHorizontal)
+                    case .notifications:
+                        notificationsWorkspace(isHorizontal: isHorizontal)
                     }
                 }
                 .padding(.bottom, 2)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { contentHeight = proxy.size.height }
+                            .onChange(of: proxy.size.height) { contentHeight = $0 }
+                    }
+                )
+                .animation(transitionAnimation, value: effectiveTab)
             }
-            .frame(minHeight: isTallerThanDefault ? scrollH : nil, maxHeight: scrollH)
+            .frame(height: isTallerThanDefault ? scrollH : min(scrollH, max(120, contentHeight)))
             .scrollIndicators(.never)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.top, 6)
-        .padding(.bottom, 16)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
-        .foregroundStyle(.white)
+        .foregroundStyle(UI.primaryText)
         .overlay(alignment: .bottomTrailing) { resizeGrip }
         .onReceive(clock) { now = $0 }
+        .onAppear {
+            brightness.refresh()
+            keyboardLight.refresh()
+            bluetooth.refresh()
+            state.volume.refreshAudioDevices()
+            quickFiles.refresh()
+            if showMoreControls { networkVPN.startLive() }
+        }
+        .onChange(of: showMoreControls) { expanded in
+            if expanded {
+                brightness.refresh()
+                keyboardLight.refresh()
+                bluetooth.refresh()
+                networkVPN.startLive()
+            } else {
+                networkVPN.stopLive()
+            }
+        }
+        .onDisappear {
+            networkVPN.stopLive()
+        }
     }
+
+    // MARK: - Compact Native Header
+
+    private func headerBar(isHorizontal: Bool) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(now, format: .dateTime.hour().minute())
+                    .font(UI.windowTitle)
+                    .tracking(-0.2)
+                    .monospacedDigit()
+                    .foregroundStyle(UI.primaryText)
+                Text(now, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(UI.secondaryText)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { state.closeShade() }
+            .help("Click to collapse Control Center")
+            .accessibilityLabel("Collapse Control Center")
+
+            if isHorizontal, availableTabs.count > 1 {
+                Spacer(minLength: 4)
+                tabSegmentedBar
+                Spacer(minLength: 4)
+            } else {
+                Spacer(minLength: 4)
+            }
+
+            HStack(spacing: 5) {
+                if let release = updater.available {
+                    PillButton(
+                        title: "Update",
+                        symbol: "arrow.down.circle.fill",
+                        prominent: true,
+                        small: true,
+                        help: "KramaIsland \(release.version) is available — view release notes"
+                    ) {
+                        state.closeShade()
+                        UpdateAlertWindowController.shared.show(release: release, isPreview: false)
+                    }
+                }
+                IconButton(
+                    symbol: "magnifyingglass",
+                    size: UI.headerButtonSize,
+                    help: "Search (\(settings.hotkeyDescription))"
+                ) {
+                    state.openLauncherFromShade()
+                }
+                powerMenuButton
+                IconButton(
+                    symbol: "gearshape.fill",
+                    size: UI.headerButtonSize,
+                    help: "Settings"
+                ) {
+                    SettingsWindowController.shared.show()
+                }
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private var powerMenuButton: some View {
+        Menu {
+            Button {
+                state.closeShade()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { QuickSystem.lockScreen() }
+            } label: {
+                Label("Lock Screen", systemImage: "lock.fill")
+            }
+            Button {
+                state.closeShade()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { QuickSystem.sleepMac() }
+            } label: {
+                Label("Sleep Mac", systemImage: "moon.zzz.fill")
+            }
+            if settings.faceScanEnabled {
+                Divider()
+                Button {
+                    state.closeShade()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                        FaceScanEngine.shared.activatePrivacyShield()
+                    }
+                } label: {
+                    Label("Activate Privacy Shield", systemImage: "lock.shield.fill")
+                }
+            }
+        } label: {
+            Image(systemName: "power")
+                .font(.system(size: 10.8, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.84))
+                .frame(width: UI.headerButtonSize, height: UI.headerButtonSize)
+                .background(UI.controlFill, in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.06), lineWidth: 0.6))
+                .contentShape(Circle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Power: Lock Screen, Sleep, or Privacy Shield")
+        .accessibilityLabel("Power options")
+    }
+
+    private var tabSegmentedBar: some View {
+        HStack(spacing: 2) {
+            ForEach(availableTabs) { tab in
+                tabSegmentButton(tab)
+            }
+        }
+        .padding(2.5)
+        .background(Color.white.opacity(0.055), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7))
+    }
+
+    private func tabSegmentButton(_ tab: ShadeTab) -> some View {
+        let selected = effectiveTab == tab
+        let badgeCount: Int = {
+            switch tab {
+            case .controls:      return 0
+            case .shelf:         return shelf.items.count
+            case .notifications: return state.unreadCount
+            }
+        }()
+        let pillFill: Color = selected ? Color.white.opacity(0.16) : .clear
+        let pillBorder: Color = selected ? Color.white.opacity(0.18) : .clear
+        let badgeFill: Color = selected ? Color.white.opacity(0.90) : Color.white.opacity(0.14)
+        let badgeText: Color = selected ? UI.onActiveSurface : UI.primaryText
+
+        let shortcutKey: KeyEquivalent = {
+            switch tab {
+            case .controls:      return "1"
+            case .shelf:         return "2"
+            case .notifications: return "3"
+            }
+        }()
+
+        return Button {
+            Feedback.tap()
+            withAnimation(transitionAnimation) { state.shadeTab = tab }
+        } label: {
+            HStack(spacing: 4.5) {
+                Image(systemName: tabSymbol(tab))
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(tabTitle(tab))
+                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .fixedSize()
+                if tab != .controls, badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(badgeText)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(badgeFill, in: Capsule())
+                } else if tab == .controls, state.timer.isActive {
+                    Circle()
+                        .fill(UI.primaryText)
+                        .frame(width: 4.5, height: 4.5)
+                }
+            }
+            .foregroundStyle(selected ? UI.primaryText : UI.secondaryText)
+            .padding(.horizontal, 9)
+            .frame(height: 23)
+            .background(pillFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(pillBorder, lineWidth: 0.65))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(MonoPressableButtonStyle())
+        .keyboardShortcut(shortcutKey, modifiers: [.command])
+        .help("\(tabTitle(tab)) (⌘\(String(shortcutKey.character)))")
+        .accessibilityLabel(tabTitle(tab))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func tabTitle(_ tab: ShadeTab) -> String {
+        switch tab {
+        case .controls:      return "Controls"
+        case .shelf:         return "Shelf"
+        case .notifications: return "Inbox"
+        }
+    }
+
+    private func tabSymbol(_ tab: ShadeTab) -> String {
+        switch tab {
+        case .controls:      return "slider.horizontal.3"
+        case .shelf:         return "tray.full.fill"
+        case .notifications: return "bell.fill"
+        }
+    }
+
+    // MARK: - Tab 1: Horizontal Controls (2 Balanced Monochrome Columns)
+
+    @ViewBuilder
+    private func controlsWorkspace(isHorizontal: Bool) -> some View {
+        if isHorizontal {
+            HStack(alignment: .top, spacing: UI.columnGap) {
+                leftControlColumn
+                    .frame(maxWidth: .infinity)
+                rightControlColumn
+                    .frame(maxWidth: .infinity)
+            }
+        } else {
+            VStack(spacing: UI.stack) {
+                leftControlColumn
+                rightControlColumn
+            }
+        }
+    }
+
+    private var leftControlColumn: some View {
+        VStack(spacing: UI.stack) {
+            if settings.quickTogglesEnabled {
+                QuickControlsSurface(
+                    state: state,
+                    status: status,
+                    bluetooth: bluetooth,
+                    networkVPN: networkVPN,
+                    volume: state.volume,
+                    showMoreControls: $showMoreControls,
+                    showBluetoothDevices: $showBluetoothDevices,
+                    transitionAnimation: transitionAnimation
+                )
+            }
+            if state.showMirror {
+                CameraMirrorView()
+                    .frame(height: 148)
+                    .clipShape(RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
+                            .strokeBorder(UI.cardEdge, lineWidth: 0.85)
+                    )
+                    .transition(.opacity)
+            }
+            if settings.batteryAlertsEnabled, status.battery.hasInternalBattery {
+                shadeBatteryCard
+            }
+            if settings.calendarEnabled, calendar.next != nil || calendar.canAsk {
+                CalendarRow(calendar: calendar)
+            }
+        }
+    }
+
+    private var rightControlColumn: some View {
+        VStack(spacing: UI.stack) {
+            if brightness.isSupported || keyboardLight.isSupported {
+                BrightnessSurface(brightness: brightness, keyboard: keyboardLight)
+            }
+            if let media = state.media {
+                ShadeMediaCard(media: media, controller: state.mediaController)
+                    .transition(.opacity)
+            } else if settings.volumeHUDEnabled {
+                ShadeVolumeCard(volume: state.volume)
+            }
+            if settings.timerEnabled {
+                TimerCard(engine: state.timer)
+            }
+        }
+    }
+
+    // MARK: - Tab 2: Shelf & Productivity Hub
+
+    @ViewBuilder
+    private func shelfAndClipboardWorkspace(isHorizontal: Bool) -> some View {
+        let showShelf = settings.airDropEnabled || settings.shelfEnabled
+        let showClips = settings.clipboardEnabled
+
+        if isHorizontal {
+            HStack(alignment: .top, spacing: UI.columnGap) {
+                VStack(spacing: UI.stack) {
+                    if showShelf {
+                        ShelfStrip(shelf: shelf) { state.closeShade() }
+                    }
+                    QuickFilesCard(store: quickFiles, shelf: shelf) { state.closeShade() }
+                }
+                .frame(maxWidth: .infinity)
+
+                VStack(spacing: UI.stack) {
+                    QuickAppsLauncherStrip(state: state)
+                    if showClips {
+                        if isPrivateLocked {
+                            facePrivacyGateCard
+                        } else {
+                            clipboardSection
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+        } else {
+            VStack(spacing: UI.stack) {
+                QuickAppsLauncherStrip(state: state)
+                if showShelf {
+                    ShelfStrip(shelf: shelf) { state.closeShade() }
+                }
+                QuickFilesCard(store: quickFiles, shelf: shelf) { state.closeShade() }
+                if showClips {
+                    if isPrivateLocked {
+                        facePrivacyGateCard
+                    } else {
+                        clipboardSection
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 3: Notifications Inbox
+
+    @ViewBuilder
+    private func notificationsWorkspace(isHorizontal: Bool) -> some View {
+        if isPrivateLocked {
+            facePrivacyGateCard
+        } else if state.hasNotifications {
+            NotificationHubSection(state: state, isHorizontal: isHorizontal)
+        } else {
+            empty
+        }
+    }
+
+    // MARK: - Battery Status Surface (Monochrome + Minimal Semantic Critical/Charging)
 
     private var shadeBatteryCard: some View {
         let info = status.battery
-        let lpmYellow = Color(red: 1.0, green: 0.80, blue: 0.0)
-        let accent: Color = info.isLowPowerMode ? lpmYellow
-            : info.onAC ? UI.success
-            : info.percent <= 20 ? UI.danger
-            : info.percent <= 30 ? UI.warning
-            : .white.opacity(0.90)
+        // Monochrome by default; semantic color only for critical/warning/active-charging states.
+        let statusAccent: Color = {
+            if info.percent <= 20 && !info.onAC { return UI.semanticCritical }
+            if info.isLowPowerMode || (info.percent <= 30 && !info.onAC) { return UI.semanticWarning }
+            if info.onAC && info.percent < 100 { return UI.semanticPositive }
+            return UI.trackFill
+        }()
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 8) {
                 Image(systemName: BatteryBadge.symbol(percent: info.percent, onAC: info.onAC, isOptimizedHold: info.isOptimizedHold))
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 28, height: 28)
-                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(statusAccent)
+                    .frame(width: 26, height: 26)
+                    .background(UI.tileFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(UI.tileStroke, lineWidth: 0.6)
+                    )
 
-                VStack(alignment: .leading, spacing: 1.5) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 5) {
                         Text("\(info.percent)%")
-                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
                             .monospacedDigit()
+                            .foregroundStyle(UI.primaryText)
                         Text(info.statusLabel)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(info.isLowPowerMode ? lpmYellow : UI.secondaryText)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(info.isLowPowerMode ? UI.semanticWarning : UI.secondaryText)
                             .lineLimit(1)
                     }
                     if !info.detailText.isEmpty {
                         Text(info.detailText)
-                            .font(.system(size: 10.5))
+                            .font(UI.metaFont)
                             .foregroundStyle(UI.tertiaryText)
                             .lineLimit(1)
+                            .help(info.detailText)
                     }
                 }
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
-                VStack(alignment: .trailing, spacing: 1.5) {
+                VStack(alignment: .trailing, spacing: 1) {
                     if let maxCap = info.maxCapacityPercent {
                         Text("\(maxCap)% Health")
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundStyle(maxCap >= 80 ? UI.secondaryText : UI.warning)
+                            .foregroundStyle(maxCap < 80 ? UI.semanticWarning : UI.secondaryText)
                     }
                     if let cyc = info.cycleCount {
                         Text("\(cyc) cycles")
-                            .font(.system(size: 10, design: .rounded))
+                            .font(.system(size: 9.5, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(UI.tertiaryText)
                     }
                 }
 
-                IconButton(symbol: "chevron.right", size: 22, help: "Open macOS Battery Settings") {
-                    PrivacyPane.open(PrivacyPane.battery)
+                IconButton(
+                    symbol: showBatteryDetails ? "chevron.up" : "chevron.down",
+                    size: UI.compactButtonSize,
+                    help: showBatteryDetails ? "Hide battery details" : "Show detailed battery health & power actions"
+                ) {
+                    Feedback.tap()
+                    withAnimation(transitionAnimation) { showBatteryDetails.toggle() }
                 }
             }
 
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.09))
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: max(6, geo.size.width * CGFloat(min(max(info.percent, 0), 100)) / 100.0))
+            TrackBar(
+                fraction: Double(min(max(info.percent, 0), 100)) / 100.0,
+                tint: statusAccent,
+                height: 3
+            )
+
+            if showBatteryDetails {
+                VStack(alignment: .leading, spacing: 7) {
+                    HairlineDivider()
+                    HStack(spacing: 6) {
+                        batterySpecPill(label: "Condition", value: info.condition)
+                        if let w = info.adapterWatts, w > 0 {
+                            batterySpecPill(label: "Adapter", value: "\(w)W")
+                        } else {
+                            batterySpecPill(label: "Power", value: info.onAC ? "AC" : "Battery")
+                        }
+                        batterySpecPill(
+                            label: "Mode",
+                            value: info.isLowPowerMode ? "Low Power" : (info.isOptimizedHold ? "On Hold" : "Normal")
+                        )
+                    }
+                    HStack(spacing: 5) {
+                        PillButton(title: "Lock", symbol: "lock.fill", small: true, help: "Lock MacBook screen") {
+                            state.closeShade()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { QuickSystem.lockScreen() }
+                        }
+                        PillButton(title: "Sleep", symbol: "moon.zzz.fill", small: true, help: "Put MacBook to sleep") {
+                            state.closeShade()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { QuickSystem.sleepMac() }
+                        }
+                        Spacer(minLength: 4)
+                        PillButton(title: "Battery Settings", symbol: "gearshape", small: true, help: "Open macOS Battery Settings") {
+                            PrivacyPane.open(PrivacyPane.battery)
+                        }
+                    }
                 }
+                .padding(.top, 1)
+                .transition(.opacity)
             }
-            .frame(height: 3.5)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(UI.cardFill, in: RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous))
+        .islandCard(padding: UI.cardPadding)
+    }
+
+    private func batterySpecPill(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label.uppercased())
+                .font(.system(size: 8, weight: .semibold))
+                .tracking(0.5)
+                .foregroundStyle(UI.tertiaryText)
+            Text(value)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(UI.primaryText.opacity(0.90))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4.5)
+        .background(UI.tileFill, in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
-                .strokeBorder(UI.cardEdge, lineWidth: 1)
+            RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+                .strokeBorder(UI.tileStroke, lineWidth: 0.6)
         )
     }
 
     private var facePrivacyGateCard: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 10) {
             Image(systemName: "faceid")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(UI.success)
-                .frame(width: 34, height: 34)
-                .background(UI.success.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(UI.primaryText)
+                .frame(width: 32, height: 32)
+                .background(UI.controlFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            VStack(alignment: .leading, spacing: 1.5) {
                 Text("Private Content Locked")
                     .font(UI.title(12))
                 Text("Clipboard & notifications hidden until Face Scan verifies")
@@ -186,26 +600,25 @@ struct ShadeContent: View {
                     .foregroundStyle(UI.secondaryText)
                     .lineLimit(2)
             }
-            Spacer(minLength: 6)
-            HStack(spacing: 6) {
+            Spacer(minLength: 4)
+            HStack(spacing: 5) {
                 if settings.faceScanTouchIDFallback {
-                    IconButton(symbol: "touchid", size: 26, help: "Unlock with Touch ID") {
+                    IconButton(symbol: "touchid", size: 24, help: "Unlock with Touch ID") {
                         faceScan.authenticateWithTouchID(reason: "Unlock KramaIsland Shade Privacy")
                     }
                 }
-                PillButton(title: "Scan Face", symbol: "faceid", prominent: true, small: true,
-                           help: "Verify your face to unlock Clipboard & Notifications") {
+                PillButton(
+                    title: "Scan Face",
+                    symbol: "faceid",
+                    prominent: true,
+                    small: true,
+                    help: "Verify your face to unlock Clipboard & Notifications"
+                ) {
                     state.triggerFaceScan(reason: .unlockPrivacy)
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
-        .background(UI.cardFill, in: RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: UI.cardRadius, style: .continuous)
-                .strokeBorder(UI.cardEdge, lineWidth: 1)
-        )
+        .islandCard(padding: UI.cardPadding)
     }
 
     /// Subtle bottom-right drag grip for direct horizontal & vertical resizing of the Dynamic Island.
@@ -217,14 +630,16 @@ struct ShadeContent: View {
                 p.move(to: CGPoint(x: 13, y: 9.5))
                 p.addLine(to: CGPoint(x: 9.5, y: 13))
             }
-            .stroke(Color.white.opacity(resizeHovering || resizeStartSize != nil ? 0.65 : 0.22),
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-            .frame(width: 16, height: 16)
+            .stroke(
+                Color.white.opacity(resizeHovering || resizeStartSize != nil ? 0.62 : 0.20),
+                style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
+            )
+            .frame(width: 15, height: 15)
         }
-        .frame(width: 24, height: 24)
+        .frame(width: 22, height: 22)
         .contentShape(Rectangle())
-        .padding(.trailing, 7)
-        .padding(.bottom, 7)
+        .padding(.trailing, 6)
+        .padding(.bottom, 6)
         .onHover { resizeHovering = $0 }
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
@@ -237,9 +652,8 @@ struct ShadeContent: View {
                         state.isResizingIsland = true
                     }
                     guard let start = resizeStartSize else { return }
-                    // Multiply horizontal delta by 2 because the island stays centered under the notch.
-                    let nextW = min(max(start.width + value.translation.width * 2, 360), 760)
-                    let nextH = min(max(start.height + value.translation.height, 320), 860)
+                    let nextW = min(max(start.width + value.translation.width * 2, 360), 920)
+                    let nextH = min(max(start.height + value.translation.height, 280), 860)
                     var updated = settings.sizeProfile(forSelection: targetKey)
                     updated.width = Double((nextW / 2).rounded() * 2)
                     updated.height = Double((nextH / 2).rounded() * 2)
@@ -250,87 +664,47 @@ struct ShadeContent: View {
                     state.isResizingIsland = false
                 }
         )
-        .animation(Motion.quick, value: resizeHovering)
-        .help("Drag to resize Dynamic Island horizontally & vertically")
-    }
-
-    private var grabber: some View {
-        Capsule()
-            .fill(.white.opacity(0.22))
-            .frame(width: 34, height: 4)
-            .contentShape(Rectangle().inset(by: -10))
-            .onTapGesture { state.closeShade() }
-    }
-
-    /// Clock + date on the left (like a phone's shade), actions on the right.
-    private var header: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(now, format: .dateTime.hour().minute())
-                    .font(UI.numeral(23))
-                    .tracking(-0.3)
-                    .monospacedDigit()
-                Text(now, format: .dateTime.weekday(.wide).day().month(.wide))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(UI.secondaryText)
-            }
-            Spacer()
-            IconButton(symbol: "magnifyingglass", size: 30, help: "Search (\(settings.hotkeyDescription))") {
-                state.openLauncherFromShade()
-            }
-            IconButton(symbol: "gearshape.fill", size: 30, help: "Settings") { SettingsWindowController.shared.show() }
-            if let release = updater.available {
-                PillButton(title: "Update", symbol: "arrow.down.circle.fill", prominent: true,
-                           help: "KramaIsland \(release.version) is available: view release notes and update") {
-                    state.closeShade()
-                    UpdateAlertWindowController.shared.show(release: release, isPreview: false)
-                }
-            }
-            if state.hasNotifications {
-                PillButton(title: "Clear All") { state.clearAll() }
-            }
-        }
-        .padding(.horizontal, 4)
+        .animation(UI.smoothTransition, value: resizeHovering)
+        .help("Drag to resize Control Center horizontally & vertically")
     }
 
     private var clipboardSection: some View {
         let items = state.showAllClipboard ? clipboard.items : Array(clipboard.items.prefix(5))
         return VStack(alignment: .leading, spacing: 0) {
-            Eyebrow(symbol: "doc.on.clipboard.fill", "Clipboard", count: clipboard.items.isEmpty ? nil : clipboard.items.count) {
+            Eyebrow(
+                symbol: "doc.on.clipboard.fill",
+                "Clipboard",
+                count: clipboard.items.isEmpty ? nil : clipboard.items.count
+            ) {
                 if settings.clearClipboardOnShutdown {
-                    HStack(spacing: 3) {
-                        Image(systemName: "power").font(.system(size: 8, weight: .bold))
-                        Text("Auto-clears").font(.system(size: 9, weight: .semibold))
-                    }
-                    .foregroundStyle(UI.secondaryText)
-                    .padding(.horizontal, 7)
-                    .frame(height: 20)
-                    .background(Color.white.opacity(0.07), in: Capsule())
-                    .help("Clears automatically when your Mac shuts down or restarts")
+                    CompactStatusPill(symbol: "power", text: "Session")
+                        .help("Clears automatically when your Mac shuts down or restarts")
                 }
                 if clipboard.items.count > 5 {
                     PillButton(title: state.showAllClipboard ? "Less" : "All \(clipboard.items.count)", small: true) {
-                        withAnimation(Motion.quick) { state.showAllClipboard.toggle() }
+                        withAnimation(transitionAnimation) { state.showAllClipboard.toggle() }
                     }
                 }
                 if !clipboard.items.isEmpty {
-                    IconButton(symbol: "xmark", size: 22, help: "Clear clipboard history") { clipboard.clear() }
+                    IconButton(symbol: "xmark", size: UI.compactButtonSize, help: "Clear clipboard history") {
+                        clipboard.clear()
+                    }
                 }
             }
-            .padding(.bottom, items.isEmpty ? 6 : 8)
+            .padding(.bottom, items.isEmpty ? 6 : 7)
 
             if items.isEmpty {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Image(systemName: "doc.on.doc")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(UI.tertiaryText)
                     Text(settings.clearClipboardOnShutdown
-                         ? "Nothing copied yet — copies stay for this session and clear on shutdown."
+                         ? "Nothing copied yet — session history clears on shutdown."
                          : "Copy text anywhere to collect it here.")
                         .font(UI.body(10.5))
                         .foregroundStyle(UI.secondaryText)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 3)
             } else {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     if index > 0 { HairlineDivider() }
@@ -339,9 +713,9 @@ struct ShadeContent: View {
                         isCopied: copied == item.text,
                         onCopy: {
                             clipboard.copy(item)
-                            withAnimation(Motion.quick) { copied = item.text }
+                            withAnimation(transitionAnimation) { copied = item.text }
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                                withAnimation(Motion.quick) { if copied == item.text { copied = nil } }
+                                withAnimation(transitionAnimation) { if copied == item.text { copied = nil } }
                             }
                         },
                         onRemove: { clipboard.remove(item) }
@@ -349,24 +723,517 @@ struct ShadeContent: View {
                 }
             }
         }
-        .islandCard(padding: 12)
+        .islandCard(padding: UI.cardPadding)
     }
 
     private var empty: some View {
-        HStack(spacing: 12) {
-            IconBadge(symbol: "bell.slash.fill", tint: UI.secondaryText, size: 34)
+        HStack(spacing: 10) {
+            IconBadge(symbol: "bell.slash.fill", tint: UI.secondaryText, size: 30)
             VStack(alignment: .leading, spacing: 1) {
-                Text("No notifications").font(UI.title(12.5))
+                Text("No notifications").font(UI.title(12))
                 Text("You're all caught up").font(UI.body(10.5)).foregroundStyle(UI.secondaryText)
             }
             Spacer()
         }
-        .islandCard(padding: 12)
+        .islandCard(padding: UI.cardPadding)
     }
 }
 
-/// One session clipboard entry: source app icon, crisp preview, timestamp, click-to-copy, and
-/// hover-revealed delete button.
+// MARK: - Shared Quick Controls Surface + Expandable More Controls
+
+/// Unified monochrome Quick Controls container holding the 6 primary macOS toggles in a crisp 2×3
+/// grid (Dark Mode, Wi-Fi, Keep Awake, Quiet, Mirror, Focus) plus an expandable `More Controls`
+/// section housing secondary hardware & system utilities (Bluetooth & Connected Devices, Mic Mute,
+/// Screenshot/Record/AirDrop/Displays tools, and live Network/VPN).
+private struct QuickControlsSurface: View {
+    @ObservedObject var state: IslandState
+    @ObservedObject var status: SystemStatus
+    @ObservedObject var bluetooth: BluetoothControlManager
+    @ObservedObject var networkVPN: NetworkAndVPNMonitor
+    @ObservedObject var volume: VolumeController
+    @Binding var showMoreControls: Bool
+    @Binding var showBluetoothDevices: Bool
+    let transitionAnimation: Animation
+
+    @ObservedObject private var caffeine = Caffeine.shared
+    @State private var dark = QuickSystem.isDarkMode
+    @State private var wifi: Bool?
+    @State private var isMirroringDisplay = QuickSystem.isScreenMirroringActive
+
+    private static let twoColumns = Array(repeating: GridItem(.flexible(), spacing: UI.gridGap), count: 2)
+
+    private var secondarySummary: String {
+        var parts: [String] = []
+        if bluetooth.isPoweredOn {
+            parts.append(bluetooth.connectedCount > 0 ? "BT \(bluetooth.connectedCount)" : "BT")
+        }
+        if volume.isMicMuted { parts.append("Mic Muted") }
+        parts.append("Tools")
+        parts.append("Network")
+        return parts.prefix(3).joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Eyebrow(symbol: "switch.2", "Quick Controls")
+
+            LazyVGrid(columns: Self.twoColumns, spacing: UI.gridGap) {
+                ControlModule(
+                    symbol: dark ? "moon.stars.fill" : "sun.max.fill",
+                    title: "Dark Mode",
+                    status: dark ? "On" : "Off",
+                    on: dark,
+                    help: "Toggle macOS Dark Mode"
+                ) {
+                    dark.toggle()
+                    QuickSystem.toggleDarkMode()
+                }
+
+                ControlModule(
+                    symbol: wifi == false ? "wifi.slash" : "wifi",
+                    title: "Wi-Fi",
+                    status: wifi == true ? "On" : (wifi == false ? "Off" : "…"),
+                    on: wifi ?? false,
+                    disabled: wifi == nil,
+                    help: "Toggle Wi-Fi power"
+                ) {
+                    guard let current = wifi else { return }
+                    wifi = !current
+                    DispatchQueue.global(qos: .userInitiated).async { QuickSystem.setWifi(!current) }
+                }
+
+                ControlModule(
+                    symbol: "cup.and.saucer.fill",
+                    title: "Keep Awake",
+                    status: caffeine.isOn ? "On" : "Off",
+                    on: caffeine.isOn,
+                    help: "Prevent Mac display from sleeping"
+                ) {
+                    caffeine.toggle()
+                }
+
+                ControlModule(
+                    symbol: state.isQuiet ? "bell.slash.fill" : "bell.fill",
+                    title: "Quiet",
+                    status: state.isQuiet ? "On" : "Off",
+                    on: state.isQuiet,
+                    help: state.quietReason ?? "Quiet Mode: suppress notch pop-ups"
+                ) {
+                    if state.isQuiet, !state.settings.quietManualOn {
+                        SettingsWindowController.shared.show(tab: "visibility")
+                    } else {
+                        state.toggleQuiet()
+                    }
+                }
+
+                ControlModule(
+                    symbol: "camera.fill",
+                    title: "Mirror",
+                    status: state.showMirror ? "On" : "Off",
+                    on: state.showMirror,
+                    help: "Toggle inline live camera mirror preview"
+                ) {
+                    withAnimation(transitionAnimation) { state.showMirror.toggle() }
+                }
+
+                ControlModule(
+                    symbol: "moon.fill",
+                    title: "Focus",
+                    status: status.focusName ?? "Off",
+                    on: status.focusName != nil,
+                    help: status.focusName.map { "\($0) is active · Manage Focus" } ?? "Open macOS Focus settings"
+                ) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Focus-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+
+            HairlineDivider()
+
+            ExpandableDisclosureRow(
+                symbol: "ellipsis.circle",
+                title: "More Controls",
+                summary: secondarySummary,
+                isExpanded: showMoreControls,
+                help: showMoreControls ? "Hide secondary system controls" : "Show Bluetooth, Microphone, Capture, AirDrop & Network"
+            ) {
+                withAnimation(transitionAnimation) { showMoreControls.toggle() }
+            }
+
+            if showMoreControls {
+                secondaryControlsBody
+                    .transition(.opacity)
+            }
+        }
+        .islandCard(padding: UI.cardPadding)
+        .onAppear {
+            dark = QuickSystem.isDarkMode
+            isMirroringDisplay = QuickSystem.isScreenMirroringActive
+            DispatchQueue.global(qos: .utility).async {
+                let on = QuickSystem.wifiIsOn()
+                DispatchQueue.main.async { wifi = on }
+            }
+        }
+    }
+
+    // MARK: - Secondary Controls (Inside Shared Surface — Zero Redundant Cards)
+
+    private var secondaryControlsBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Bluetooth (power + device drawer chevron) & Hardware Microphone Mute
+            HStack(spacing: UI.gridGap) {
+                bluetoothInlineTile
+                ControlModule(
+                    symbol: volume.isMicMuted ? "mic.slash.fill" : "mic.fill",
+                    title: "Microphone",
+                    status: volume.isMicMuteSupported
+                        ? (volume.isMicMuted ? "Muted" : "Live")
+                        : "Unavailable",
+                    on: volume.isMicMuted,
+                    semanticTint: volume.isMicMuted ? UI.semanticCritical : nil,
+                    disabled: !volume.isMicMuteSupported,
+                    help: volume.isMicMuteSupported
+                        ? "Toggle mute for \(volume.inputDeviceName)"
+                        : "Microphone mute not supported by current input device"
+                ) {
+                    volume.toggleMicMute()
+                }
+            }
+
+            if showBluetoothDevices {
+                bluetoothDevicesList
+                    .transition(.opacity)
+            }
+
+            // Row 2: Quick System Utilities (Capture, Record, AirDrop, Displays/Mirroring)
+            HStack(spacing: 5) {
+                secondaryActionButton(
+                    symbol: "camera.viewfinder",
+                    label: "Capture",
+                    active: false,
+                    help: "Interactive area screenshot (saves to Desktop)"
+                ) {
+                    state.closeShade()
+                    QuickSystem.captureInteractiveScreenshot()
+                }
+                secondaryActionButton(
+                    symbol: "record.circle",
+                    label: "Record",
+                    active: false,
+                    help: "Open macOS Screen Recording toolbar"
+                ) {
+                    state.closeShade()
+                    QuickSystem.openScreenRecordingToolbar()
+                }
+                secondaryActionButton(
+                    symbol: "dot.radiowaves.left.and.right",
+                    label: "AirDrop",
+                    active: false,
+                    help: "Send files via AirDrop"
+                ) {
+                    state.closeShade()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        AirDropManager.shared.pickAndSendFiles()
+                    }
+                }
+                secondaryActionButton(
+                    symbol: "airplayvideo",
+                    label: "Displays",
+                    active: isMirroringDisplay,
+                    help: "Screen Mirroring & Displays Settings"
+                ) {
+                    QuickSystem.openScreenMirroringSettings()
+                }
+            }
+
+            // Row 4: Live Network Speed & VPN Status (polls only while expanded)
+            HStack(spacing: 8) {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(UI.secondaryText)
+                    Text(networkVPN.downloadLabel)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(UI.primaryText.opacity(0.88))
+                }
+                .help("Live network download rate")
+
+                HStack(spacing: 3.5) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(UI.secondaryText)
+                    Text(networkVPN.uploadLabel)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(UI.primaryText.opacity(0.88))
+                }
+                .help("Live network upload rate")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    Feedback.tap()
+                    QuickSystem.openVPNSettings()
+                } label: {
+                    CompactStatusPill(
+                        symbol: "lock.shield.fill",
+                        text: networkVPN.vpnConnected ? (networkVPN.vpnServiceName ?? "VPN On") : "VPN Off",
+                        dotColor: networkVPN.vpnConnected ? UI.semanticPositive : UI.tertiaryText,
+                        emphasized: networkVPN.vpnConnected
+                    )
+                }
+                .buttonStyle(MonoPressableButtonStyle())
+                .help("Open macOS VPN & Network Settings")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5.5)
+            .background(UI.tileFill, in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+                    .strokeBorder(UI.tileStroke, lineWidth: 0.6)
+            )
+        }
+        .padding(.top, 1)
+    }
+
+    private var bluetoothInlineTile: some View {
+        let on = bluetooth.isPoweredOn
+        return HStack(spacing: 0) {
+            Button {
+                Feedback.tap()
+                bluetooth.togglePower()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: on ? "dot.radiowaves.left.and.right" : "bolt.horizontal.circle")
+                        .font(.system(size: UI.iconRegular, weight: .semibold))
+                        .foregroundStyle(on ? UI.onActiveSurface : Color.white.opacity(0.78))
+                        .frame(width: 26, height: 26)
+                        .background(on ? UI.activeSurface : UI.controlFill, in: Circle())
+                    VStack(alignment: .leading, spacing: 0.5) {
+                        Text("Bluetooth")
+                            .font(UI.controlLabel)
+                            .foregroundStyle(on ? UI.primaryText : Color.white.opacity(0.84))
+                            .lineLimit(1)
+                        Text(bluetooth.statusText)
+                            .font(UI.controlSubLabel)
+                            .foregroundStyle(on ? Color.white.opacity(0.76) : UI.secondaryText)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(MonoPressableButtonStyle())
+            .help("Toggle Bluetooth power")
+
+            Button {
+                Feedback.tap()
+                bluetooth.refresh()
+                withAnimation(transitionAnimation) { showBluetoothDevices.toggle() }
+            } label: {
+                Image(systemName: showBluetoothDevices ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(showBluetoothDevices ? UI.primaryText : UI.secondaryText)
+                    .frame(width: 22, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(MonoPressableButtonStyle())
+            .help("Show paired & connected Bluetooth devices")
+            .accessibilityLabel("Show Bluetooth devices")
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 3)
+        .frame(maxWidth: .infinity)
+        .frame(height: UI.toggleHeight)
+        .background(on ? UI.tileActiveFill : UI.tileFill, in: RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous)
+                .strokeBorder(on ? UI.tileActiveStroke : UI.tileStroke, lineWidth: 0.7)
+        )
+    }
+
+    private var bluetoothDevicesList: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Text("PAIRED DEVICES")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(UI.tertiaryText)
+                Spacer()
+                IconButton(symbol: "arrow.clockwise", size: 18, help: "Refresh Bluetooth devices") {
+                    bluetooth.refresh()
+                }
+                IconButton(symbol: "gearshape", size: 18, help: "Open Bluetooth Settings") {
+                    PrivacyPane.open(PrivacyPane.bluetooth)
+                }
+            }
+
+            if !bluetooth.isPoweredOn {
+                Text("Bluetooth is turned off.")
+                    .font(UI.body(10.5))
+                    .foregroundStyle(UI.secondaryText)
+            } else if bluetooth.devices.isEmpty {
+                Text("No paired Bluetooth devices found.")
+                    .font(UI.body(10.5))
+                    .foregroundStyle(UI.secondaryText)
+            } else {
+                ForEach(bluetooth.devices.prefix(5)) { dev in
+                    BluetoothDeviceRowView(
+                        device: dev,
+                        isBusy: bluetooth.busyDeviceID == dev.id
+                    ) {
+                        bluetooth.toggleConnection(for: dev)
+                    }
+                }
+            }
+        }
+        .padding(8)
+        .background(UI.tileFill, in: RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous)
+                .strokeBorder(UI.tileStroke, lineWidth: 0.65)
+        )
+    }
+
+    private func secondaryActionButton(
+        symbol: String,
+        label: String,
+        active: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        SecondaryToolButton(symbol: symbol, label: label, active: active, help: help, action: action)
+    }
+}
+
+private struct BluetoothDeviceRowView: View {
+    let device: BluetoothDeviceItem
+    let isBusy: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: device.symbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(device.isConnected ? UI.primaryText : UI.secondaryText)
+                    .frame(width: 16)
+                Text(device.name)
+                    .font(.system(size: 10.5, weight: device.isConnected ? .semibold : .regular))
+                    .foregroundStyle(device.isConnected || hovering ? UI.primaryText : Color.white.opacity(0.76))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.72)
+                } else {
+                    Text(device.isConnected ? "Connected" : "Connect")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(device.isConnected ? UI.primaryText : (hovering ? UI.secondaryText : UI.tertiaryText))
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(
+                device.isConnected
+                    ? (hovering ? UI.tileActiveHoverFill : UI.tileActiveFill)
+                    : (hovering ? UI.tileHoverFill : Color.white.opacity(0.03)),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(device.isConnected ? UI.tileActiveStroke : Color.clear, lineWidth: 0.6)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(MonoPressableButtonStyle())
+        .disabled(isBusy)
+        .onHover { hovering = $0 }
+        .animation(UI.smoothTransition, value: hovering)
+        .help(device.isConnected ? "Disconnect \(device.name)" : "Connect \(device.name)")
+    }
+}
+
+private struct SecondaryToolButton: View {
+    let symbol: String
+    let label: String
+    let active: Bool
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            Feedback.tap()
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(active ? UI.onActiveSurface : (hovering ? UI.primaryText : Color.white.opacity(0.84)))
+            .frame(maxWidth: .infinity)
+            .frame(height: UI.presetHeight)
+            .background(
+                active ? (hovering ? UI.activeSurfaceHover : UI.activeSurface)
+                    : (hovering ? UI.controlHoverFill : UI.tileFill),
+                in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+                    .strokeBorder(active ? Color.clear : (hovering ? Color.white.opacity(0.16) : UI.tileStroke), lineWidth: 0.65)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous))
+        }
+        .buttonStyle(MonoPressableButtonStyle())
+        .onHover { hovering = $0 }
+        .animation(UI.smoothTransition, value: hovering)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+// MARK: - Display & Keyboard Backlight Surface (Right Column)
+
+private struct BrightnessSurface: View {
+    @ObservedObject var brightness: DisplayBrightnessController
+    @ObservedObject var keyboard: KeyboardBacklightController
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if brightness.isSupported {
+                MonoSliderRow(
+                    lowSymbol: "sun.min.fill",
+                    highSymbol: "sun.max.fill",
+                    title: "Display",
+                    value: brightness.brightness
+                ) { brightness.setBrightness($0) }
+            }
+            if brightness.isSupported && keyboard.isSupported {
+                HairlineDivider()
+            }
+            if keyboard.isSupported {
+                MonoSliderRow(
+                    lowSymbol: "light.min",
+                    highSymbol: "light.max",
+                    title: "Keyboard",
+                    value: keyboard.brightness
+                ) { keyboard.setBrightness($0) }
+            }
+        }
+        .islandCard(padding: UI.cardPadding)
+    }
+}
+
+// MARK: - Clipboard Item Row
+
 private struct ClipboardItemRow: View {
     let item: ClipboardHistory.Item
     let isCopied: Bool
@@ -375,26 +1242,26 @@ private struct ClipboardItemRow: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(alignment: .center, spacing: 9) {
+        HStack(alignment: .center, spacing: 8) {
             if let icon = item.sourceIcon {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 17, height: 17)
             } else {
                 Image(systemName: item.text.hasPrefix("http") ? "link" : "doc.text")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(UI.secondaryText)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 17, height: 17)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.text.replacingOccurrences(of: "\n", with: " "))
                     .font(UI.body(11))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(UI.primaryText.opacity(0.92))
                     .lineLimit(1)
                 if let app = item.sourceAppName {
                     Text("\(app) · \(NotificationBannerView.relative(item.date))")
-                        .font(UI.caption(9.5))
+                        .font(UI.metaFont)
                         .foregroundStyle(UI.tertiaryText)
                         .lineLimit(1)
                 }
@@ -404,203 +1271,334 @@ private struct ClipboardItemRow: View {
             if isCopied {
                 Label("Copied", systemImage: "checkmark")
                     .font(UI.caption())
-                    .foregroundStyle(UI.success)
+                    .foregroundStyle(UI.semanticPositive)
                     .transition(.opacity)
             } else if hovering {
                 IconButton(symbol: "xmark", size: 18, help: "Remove entry", action: onRemove)
             } else if item.sourceAppName == nil {
                 Text(NotificationBannerView.relative(item.date))
-                    .font(UI.caption())
-                    .foregroundStyle(UI.secondaryText)
+                    .font(UI.metaFont)
+                    .foregroundStyle(UI.tertiaryText)
             }
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 6)
-        .background(hovering ? Color.white.opacity(0.06) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.vertical, 5.5)
+        .background(
+            hovering ? UI.tileFill : Color.clear,
+            in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+        )
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(perform: onCopy)
-        .animation(Motion.quick, value: hovering)
+        .animation(UI.smoothTransition, value: hovering)
         .help("Click to copy")
     }
 }
 
-// MARK: - Quick toggles
+// MARK: - Quick App Launcher Strip (Shelf Tab)
 
-/// Six Control Center-style modules in a clean 3×2 grid: Dark Mode, Keep Awake, Wi-Fi, Mirror,
-/// Quiet, Focus. Each lights up its own circular glyph with a distinct semantic tint rather than
-/// turning the entire tile white.
-struct QuickTogglesRow: View {
+private struct QuickAppsLauncherStrip: View {
     @ObservedObject var state: IslandState
-    @ObservedObject private var caffeine = Caffeine.shared
-    @ObservedObject private var status: SystemStatus
-    @State private var dark = QuickSystem.isDarkMode
-    @State private var wifi: Bool?
 
-    private static let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
-    private static let darkTint = Color(red: 0.44, green: 0.54, blue: 1.00)
-    private static let quietTint = Color(red: 0.96, green: 0.44, blue: 0.50)
+    private static let fallbackNames = [
+        "Safari", "Google Chrome", "Arc", "Terminal", "Visual Studio Code",
+        "Notes", "Messages", "Mail", "Spotify", "System Settings", "Finder",
+    ]
 
-    init(state: IslandState) {
-        self.state = state
-        self.status = state.status
+    private var featuredApps: [AppEntry] {
+        let byPath = Dictionary(uniqueKeysWithValues: state.apps.map { ($0.url.path, $0) })
+        var picked: [AppEntry] = []
+        var seen = Set<String>()
+
+        func appendIfNew(_ app: AppEntry) {
+            guard picked.count < 5, !seen.contains(app.url.path) else { return }
+            seen.insert(app.url.path)
+            picked.append(app)
+        }
+
+        let recents = UserDefaults.standard.stringArray(forKey: "recentLaunches") ?? []
+        for path in recents {
+            if let app = byPath[path] { appendIfNew(app) }
+        }
+        let selfBundle = Bundle.main.bundleIdentifier
+        for running in NSWorkspace.shared.runningApplications
+            where running.activationPolicy == .regular && running.bundleIdentifier != selfBundle {
+            if let path = running.bundleURL?.path, let app = byPath[path] {
+                appendIfNew(app)
+            }
+        }
+        for name in Self.fallbackNames {
+            if let app = state.apps.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                appendIfNew(app)
+            }
+        }
+        for app in state.apps { appendIfNew(app) }
+        return picked
     }
 
     var body: some View {
-        LazyVGrid(columns: Self.columns, spacing: 8) {
-            ControlModule(
-                symbol: dark ? "moon.stars.fill" : "sun.max.fill",
-                title: "Dark Mode",
-                status: dark ? "On" : "Off",
-                on: dark,
-                tint: Self.darkTint,
-                help: "Toggle dark mode"
-            ) {
-                dark.toggle()
-                QuickSystem.toggleDarkMode()
-            }
-            ControlModule(
-                symbol: "cup.and.saucer.fill",
-                title: "Keep Awake",
-                status: caffeine.isOn ? "On" : "Off",
-                on: caffeine.isOn,
-                tint: UI.mic,
-                help: "Keep the display awake"
-            ) {
-                caffeine.toggle()
-            }
-            ControlModule(
-                symbol: wifi == false ? "wifi.slash" : "wifi",
-                title: "Wi-Fi",
-                status: wifi == true ? "On" : (wifi == false ? "Off" : "…"),
-                on: wifi ?? false,
-                tint: UI.info,
-                help: "Toggle Wi-Fi"
-            ) {
-                guard let current = wifi else { return }
-                wifi = !current
-                DispatchQueue.global(qos: .userInitiated).async { QuickSystem.setWifi(!current) }
-            }
-            ControlModule(
-                symbol: "camera.fill",
-                title: "Mirror",
-                status: state.showMirror ? "Live" : "Off",
-                on: state.showMirror,
-                tint: UI.camera,
-                help: "Camera check"
-            ) {
-                withAnimation(Motion.quick) { state.showMirror.toggle() }
-            }
-            ControlModule(
-                symbol: state.isQuiet ? "bell.slash.fill" : "bell.fill",
-                title: "Quiet",
-                status: state.isQuiet ? "On" : "Off",
-                on: state.isQuiet,
-                tint: Self.quietTint,
-                help: state.quietReason ?? "Quiet Mode: nothing pops out of the notch"
-            ) {
-                if state.isQuiet, !state.settings.quietManualOn {
-                    SettingsWindowController.shared.show(tab: "visibility")   // quiet because of Focus
-                } else {
-                    state.toggleQuiet()
+        VStack(alignment: .leading, spacing: 7) {
+            Eyebrow(symbol: "square.grid.2x2.fill", "Quick Launch") {
+                PillButton(
+                    title: "Search \(state.settings.hotkeyDescription)",
+                    symbol: "magnifyingglass",
+                    small: true,
+                    help: "Open Quick Search launcher"
+                ) {
+                    state.openLauncherFromShade()
                 }
             }
-            ControlModule(
-                symbol: "moon.fill",
-                title: "Focus",
-                status: status.focusName ?? "Off",
-                on: status.focusName != nil,
-                tint: UI.focus,
-                help: status.focusName.map { "\($0) is on · Manage Focus in System Settings" }
-                      ?? "Manage Focus in System Settings"
-            ) {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.Focus-Settings.extension") {
-                    NSWorkspace.shared.open(url)
+            HStack(spacing: 5) {
+                ForEach(featuredApps) { app in
+                    QuickAppTile(app: app) {
+                        Feedback.tap()
+                        state.launcher.recordLaunch(app)
+                        state.closeShade()
+                        NSWorkspace.shared.openApplication(at: app.url, configuration: .init())
+                    }
                 }
             }
         }
-        .onAppear {
-            dark = QuickSystem.isDarkMode
-            DispatchQueue.global(qos: .utility).async {
-                let on = QuickSystem.wifiIsOn()
-                DispatchQueue.main.async { wifi = on }
-            }
-        }
+        .islandCard(padding: UI.cardPadding)
     }
 }
 
-// MARK: - Notification Hub & Collapsible App Cards
+private struct QuickAppTile: View {
+    let app: AppEntry
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3.5) {
+                Image(nsImage: app.icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 26, height: 26)
+                Text(app.name)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(hovering ? UI.primaryText : Color.white.opacity(0.80))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 3)
+            .padding(.vertical, 5.5)
+            .background(
+                hovering ? UI.tileHoverFill : UI.tileFill,
+                in: RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous)
+                    .strokeBorder(hovering ? Color.white.opacity(0.14) : UI.tileStroke, lineWidth: 0.65)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))
+        }
+        .buttonStyle(MonoPressableButtonStyle())
+        .onHover { hovering = $0 }
+        .animation(UI.smoothTransition, value: hovering)
+        .help("Open \(app.name)")
+    }
+}
+
+// MARK: - Quick File Access Card (Shelf Tab)
+
+private struct QuickFilesCard: View {
+    @ObservedObject var store: QuickFilesStore
+    @ObservedObject var shelf: ShelfStore
+    var onCloseShade: () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Eyebrow(symbol: "folder.fill", "Quick Files") {
+                IconButton(symbol: "arrow.clockwise", size: 20, help: "Refresh recent files") {
+                    store.refresh()
+                }
+            }
+
+            HStack(spacing: 3) {
+                ForEach(QuickFileScope.allCases) { sc in
+                    let selected = store.scope == sc
+                    Button(sc.rawValue) {
+                        Feedback.tap()
+                        store.scope = sc
+                    }
+                    .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? UI.onActiveSurface : UI.secondaryText)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 21)
+                    .background(
+                        selected ? UI.activeSurface : UI.tileFill,
+                        in: Capsule()
+                    )
+                    .contentShape(Capsule())
+                    .buttonStyle(MonoPressableButtonStyle())
+                }
+            }
+
+            if store.items.isEmpty {
+                Text("No recent files in \(store.scope.rawValue).")
+                    .font(UI.body(10.5))
+                    .foregroundStyle(UI.secondaryText)
+                    .padding(.vertical, 3)
+            } else {
+                ForEach(Array(store.items.prefix(5).enumerated()), id: \.element.id) { idx, file in
+                    if idx > 0 { HairlineDivider() }
+                    QuickFileRow(
+                        file: file,
+                        onOpen: {
+                            onCloseShade()
+                            NSWorkspace.shared.open(file.url)
+                        },
+                        onReveal: {
+                            onCloseShade()
+                            NSWorkspace.shared.activateFileViewerSelecting([file.url])
+                        },
+                        onAirDrop: {
+                            onCloseShade()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                                shelf.airDrop([file.url])
+                            }
+                        }
+                    )
+                }
+            }
+        }
+        .islandCard(padding: UI.cardPadding)
+    }
+}
+
+private struct QuickFileRow: View {
+    let file: QuickFileItem
+    let onOpen: () -> Void
+    let onReveal: () -> Void
+    let onAirDrop: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(nsImage: AppIconCache.fileIcon(for: file.url.path))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 17, height: 17)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(file.name)
+                    .font(UI.body(11))
+                    .foregroundStyle(UI.primaryText.opacity(0.92))
+                    .lineLimit(1)
+                Text("\(file.folderName) · \(NotificationBannerView.relative(file.modified))")
+                    .font(UI.metaFont)
+                    .foregroundStyle(UI.tertiaryText)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if hovering {
+                HStack(spacing: 4) {
+                    IconButton(symbol: "dot.radiowaves.left.and.right", size: 19, help: "AirDrop \(file.name)", action: onAirDrop)
+                    IconButton(symbol: "folder", size: 19, help: "Reveal in Finder", action: onReveal)
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4.5)
+        .background(
+            hovering ? UI.tileFill : Color.clear,
+            in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture(perform: onOpen)
+        .animation(UI.smoothTransition, value: hovering)
+        .help("Click to open \(file.name)")
+    }
+}
+
+// MARK: - Notification Hub & Collapsible App Cards (Inbox Tab)
 
 struct NotificationHubSection: View {
     @ObservedObject var state: IslandState
+    var isHorizontal: Bool = false
+
+    private static let twoColumns = Array(repeating: GridItem(.flexible(), spacing: UI.columnGap, alignment: .top), count: 2)
 
     private var categories: [NotchNotification.Category] {
         state.availableNotificationCategories
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // Section summary + smart category filter strip
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Image(systemName: "bell.badge.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(UI.info)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(UI.secondaryText)
                 Text("NOTIFICATIONS")
-                    .font(UI.eyebrow)
-                    .tracking(0.6)
+                    .font(UI.sectionTitle)
+                    .tracking(0.65)
                     .foregroundStyle(UI.secondaryText)
                 Text("\(state.unreadCount)")
-                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.88))
-                    .padding(.horizontal, 6)
+                    .foregroundStyle(UI.primaryText.opacity(0.86))
+                    .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
                     .background(UI.controlFill, in: Capsule())
-                Spacer()
-            }
-            .padding(.horizontal, 4)
-            .padding(.top, 2)
 
-            if categories.count >= 2 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        filterChip(title: "All", symbol: nil, selected: state.selectedNotificationCategory == nil) {
-                            withAnimation(Motion.quick) { state.selectedNotificationCategory = nil }
-                        }
-                        ForEach(categories) { cat in
-                            filterChip(title: cat.rawValue, symbol: cat.symbol, selected: state.selectedNotificationCategory == cat) {
-                                withAnimation(Motion.quick) {
-                                    state.selectedNotificationCategory = (state.selectedNotificationCategory == cat) ? nil : cat
+                if categories.count >= 2 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            filterChip(title: "All", symbol: nil, selected: state.selectedNotificationCategory == nil) {
+                                withAnimation(UI.smoothTransition) { state.selectedNotificationCategory = nil }
+                            }
+                            ForEach(categories) { cat in
+                                filterChip(title: cat.rawValue, symbol: cat.symbol, selected: state.selectedNotificationCategory == cat) {
+                                    withAnimation(UI.smoothTransition) {
+                                        state.selectedNotificationCategory = (state.selectedNotificationCategory == cat) ? nil : cat
+                                    }
                                 }
                             }
                         }
+                        .padding(.horizontal, 2)
                     }
-                    .padding(.horizontal, 2)
+                } else {
+                    Spacer(minLength: 4)
+                }
+
+                PillButton(title: "Clear All", small: true, help: "Clear all notifications") {
+                    state.clearAll()
                 }
             }
+            .padding(.horizontal, 2)
 
-            ForEach(state.groups) { group in
-                NotificationGroupCard(group: group, state: state)
+            if isHorizontal && state.groups.count >= 2 {
+                LazyVGrid(columns: Self.twoColumns, alignment: .leading, spacing: UI.columnGap) {
+                    ForEach(state.groups) { group in
+                        NotificationGroupCard(group: group, state: state)
+                    }
+                }
+            } else {
+                ForEach(state.groups) { group in
+                    NotificationGroupCard(group: group, state: state)
+                }
             }
         }
     }
 
     private func filterChip(title: String, symbol: String?, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3.5) {
                 if let symbol {
-                    Image(systemName: symbol).font(.system(size: 9, weight: .semibold))
+                    Image(systemName: symbol).font(.system(size: 8.5, weight: .semibold))
                 }
-                Text(title).font(.system(size: 10.5, weight: .semibold))
+                Text(title).font(.system(size: 10, weight: .semibold))
             }
-            .foregroundStyle(selected ? Color.black : .white.opacity(0.84))
-            .padding(.horizontal, 9)
-            .frame(height: 23)
-            .background(selected ? Color.white.opacity(0.92) : UI.controlFill, in: Capsule())
+            .foregroundStyle(selected ? UI.onActiveSurface : Color.white.opacity(0.80))
+            .padding(.horizontal, 8)
+            .frame(height: 21)
+            .background(selected ? UI.activeSurface : UI.controlFill, in: Capsule())
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MonoPressableButtonStyle())
     }
 }
 
@@ -624,21 +1622,21 @@ struct NotificationGroupCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Eyebrow(image: group.icon, group.appName, count: group.notes.count) {
                 if headerHovering {
-                    IconButton(symbol: "bell.slash.fill", size: 22, help: "Mute \(group.appName) notifications") {
+                    IconButton(symbol: "bell.slash.fill", size: 20, help: "Mute \(group.appName) notifications") {
                         state.muteNotifications(for: group.bundleID, appName: group.appName)
                     }
                     .transition(.opacity)
                 }
-                IconButton(symbol: "xmark", size: 22, help: "Clear \(group.appName)") {
+                IconButton(symbol: "xmark", size: 20, help: "Clear \(group.appName)") {
                     state.dismissGroup(group)
                 }
             }
-            .padding(.bottom, 8)
+            .padding(.bottom, 7)
             .onHover { headerHovering = $0 }
-            .animation(Motion.quick, value: headerHovering)
+            .animation(UI.smoothTransition, value: headerHovering)
 
             ForEach(Array(visibleNotes.enumerated()), id: \.element.id) { index, note in
-                if index > 0 { HairlineDivider().padding(.vertical, 6) }
+                if index > 0 { HairlineDivider().padding(.vertical, 5) }
                 NotificationRow(
                     note: note,
                     onOpen: { state.open(note) },
@@ -650,25 +1648,25 @@ struct NotificationGroupCard: View {
             }
 
             if hiddenCount > 0 {
-                HairlineDivider().padding(.vertical, 6)
+                HairlineDivider().padding(.vertical, 5)
                 Button {
-                    withAnimation(Motion.quick) { expanded.toggle() }
+                    withAnimation(UI.smoothTransition) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 8.5, weight: .bold))
                         Text(expanded ? "Show fewer" : "Show \(hiddenCount) more from \(group.appName)")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                         Spacer()
                     }
                     .foregroundStyle(UI.secondaryText)
                     .padding(.vertical, 2)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MonoPressableButtonStyle())
             }
         }
-        .islandCard(padding: 12)
+        .islandCard(padding: UI.cardPadding)
     }
 }
 
@@ -690,110 +1688,105 @@ struct NotificationRow: View {
     private var activeURL: URL? { hideBody ? nil : note.actionURL }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2.5) {
             HStack(alignment: .center, spacing: 6) {
                 Text(note.headline)
-                    .font(UI.title(12.5))
+                    .font(UI.title(12))
+                    .foregroundStyle(UI.primaryText)
                     .lineLimit(1)
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
                 if hovering {
-                    IconButton(symbol: "xmark", size: 18, help: "Dismiss", action: onDismiss)
+                    IconButton(symbol: "xmark", size: 17, help: "Dismiss", action: onDismiss)
                 } else {
                     Text(NotificationBannerView.relative(note.date))
-                        .font(UI.caption())
-                        .foregroundStyle(UI.secondaryText)
+                        .font(UI.metaFont)
+                        .foregroundStyle(UI.tertiaryText)
                 }
             }
 
             if showsSubtitle {
                 Text(note.subtitle)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.84))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.78))
                     .lineLimit(1)
             }
 
             if hideBody {
                 HStack(spacing: 4) {
-                    Image(systemName: "lock.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(UI.warning)
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(UI.secondaryText)
                     Text("Notification content hidden")
                 }
-                .font(UI.body(11))
+                .font(UI.body(10.5))
                 .foregroundStyle(UI.secondaryText)
             } else if !note.body.isEmpty {
                 Text(note.body)
-                    .font(UI.body(11))
+                    .font(UI.body(10.5))
                     .foregroundStyle(UI.secondaryText)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if activeOTP != nil || activeURL != nil {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if let code = activeOTP {
                         Button {
                             copiedCode = true
                             onCopyOTP(code)
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copiedCode = false }
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 3.5) {
                                 Image(systemName: copiedCode ? "checkmark" : "key.fill")
                                     .font(.system(size: 8.5, weight: .bold))
                                 Text(copiedCode ? "Copied" : "Copy \(code)")
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                             }
-                            .foregroundStyle(copiedCode ? Color.black : .white)
-                            .padding(.horizontal, 8)
-                            .frame(height: 21)
-                            .background(copiedCode ? UI.success : UI.info.opacity(0.28), in: Capsule())
+                            .foregroundStyle(copiedCode ? UI.onActiveSurface : UI.primaryText)
+                            .padding(.horizontal, 7.5)
+                            .frame(height: 20)
+                            .background(copiedCode ? UI.semanticPositive : UI.tileActiveFill, in: Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MonoPressableButtonStyle())
                     }
                     if let url = activeURL {
                         Button { onOpenURL(url) } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: note.isMeetingLink ? "video.fill" : "arrow.up.right")
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "arrow.up.right")
                                     .font(.system(size: 8.5, weight: .bold))
-                                Text(note.isMeetingLink ? "Join" : "Open Link")
-                                    .font(.system(size: 10, weight: .semibold))
+                                Text(url.host?.replacingOccurrences(of: "www.", with: "") ?? "Open Link")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .lineLimit(1)
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .frame(height: 21)
-                            .background((note.isMeetingLink ? UI.success : UI.info).opacity(0.24), in: Capsule())
+                            .foregroundStyle(Color.white.opacity(0.86))
+                            .padding(.horizontal, 7.5)
+                            .frame(height: 20)
+                            .background(UI.controlFill, in: Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MonoPressableButtonStyle())
                     }
-                    Spacer()
                 }
-                .padding(.top, 3)
+                .padding(.top, 2)
             }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(hovering ? Color.white.opacity(0.055) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(
+            hovering ? UI.tileFill : Color.clear,
+            in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+        )
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(perform: onOpen)
-        .animation(Motion.quick, value: hovering)
+        .animation(UI.smoothTransition, value: hovering)
         .contextMenu {
-            Button("Open \(note.appName)") { onOpen() }
-            if let code = activeOTP {
-                Button("Copy Code \(code)") { onCopyOTP(code) }
-            }
-            if !hideBody {
-                Button("Copy Text") {
-                    let text = [note.title, note.subtitle, note.body].filter { !$0.isEmpty }.joined(separator: "\n")
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(text, forType: .string)
-                }
-            }
+            Button("Open \(note.appName)", action: onOpen)
+            if let code = activeOTP { Button("Copy Code \(code)") { onCopyOTP(code) } }
+            if let url = activeURL { Button("Open Link") { onOpenURL(url) } }
             Divider()
-            Button("Mute \(note.appName) Notifications") { onMuteApp() }
-            Button("Clear") { onDismiss() }
+            Button("Mute \(note.appName) Notifications", action: onMuteApp)
+            Button("Dismiss", action: onDismiss)
         }
     }
 }

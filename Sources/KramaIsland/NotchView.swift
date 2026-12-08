@@ -39,18 +39,35 @@ struct NotchView: View {
         // sizes while the outgoing state fades out on top of the incoming one (clipped by the shape)
         // instead of stacking above it and pushing it down.
         let shape = IslandSurfaceShape(radius: layout.cornerRadius, shoulder: layout.shoulderRadius)
+        let usesGlassSurface = (layout.mode == .shade || layout.mode == .launcher || layout.mode == .smartTiling || layout.mode == .expanded)
         return IslandSurfaceLayout(mode: layout.mode) {
             content(layout, g)
         }
         .frame(width: layout.bodyWidth(g))
         .padding(.horizontal, layout.shoulderRadius)
-        .background(Color.black)
+        .background {
+            if usesGlassSurface {
+                ZStack(alignment: .top) {
+                    IslandGlassBackdrop()
+                    Color.black.opacity(settings.translucentShade ? 0.64 : 0.84)
+                    // Keep the top notch strip pure black so it melts invisibly into the hardware bezel.
+                    LinearGradient(
+                        colors: [.black, .black.opacity(0.92), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: g.notchHeight + 28)
+                }
+            } else {
+                Color.black
+            }
+        }
         .clipShape(shape)
         .overlay {
             if layout.mode != .collapsed && layout.mode != .compact {
                 IslandSurfaceBorderShape(radius: layout.cornerRadius, shoulder: layout.shoulderRadius)
                     .stroke(
-                        LinearGradient(colors: [.white.opacity(0.05), .white.opacity(0.14)],
+                        LinearGradient(colors: [.white.opacity(usesGlassSurface ? 0.16 : 0.05), .white.opacity(0.08)],
                                        startPoint: .top, endPoint: .bottom),
                         lineWidth: 0.75
                     )
@@ -96,7 +113,7 @@ struct NotchView: View {
                     state.activities.dismissByUser()
                 }
             case .collapsed, .compact, .expanded: state.toggleShade(on: displayID)
-            case .shade, .launcher: break   // inner controls handle taps
+            case .shade, .launcher, .smartTiling: break   // inner controls handle taps
             }
         }
         .onDrop(of: ShelfStore.acceptedDropTypes, isTargeted: Binding(
@@ -111,7 +128,7 @@ struct NotchView: View {
                     AirDropManager.shared.send(urls, temporaryURLs: temps)
                 } else {
                     state.shelf.add(urls)
-                    state.openShade(on: displayID)
+                    state.openShade(on: displayID, tab: .shelf)
                 }
             }
             return true
@@ -202,6 +219,13 @@ struct NotchView: View {
             }
             .islandBranch(.expanded)
 
+        case .smartTiling:
+            VStack(spacing: 0) {
+                notchClearance(g)
+                SmartTilingIslandView(coordinator: state.smartTiling, displayID: displayID)
+            }
+            .islandBranch(.smartTiling)
+
         case .shade:
             VStack(spacing: 0) {
                 notchClearance(g)
@@ -220,6 +244,16 @@ struct NotchView: View {
 
     // MARK: Hover (expanded) content
 
+    private var hasHoverCards: Bool {
+        state.volumeHUDVisible
+            || (settings.timerEnabled && state.timerActive)
+            || (settings.calendarEnabled && state.calendar.next != nil)
+            || state.media != nil
+            || updater.available != nil
+            || state.footerNotification != nil
+            || state.hint != nil
+    }
+
     private var expandedContent: some View {
         VStack(spacing: UI.stack) {
             if state.isDragTargeted && (settings.airDropEnabled || settings.shelfEnabled) {
@@ -228,7 +262,7 @@ struct NotchView: View {
                 statusRow
                 if state.volumeHUDVisible {
                     InlineVolumeRow(volume: state.volume)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .transition(.opacity)
                 }
                 if settings.timerEnabled, state.timerActive {
                     TimerCard(engine: state.timer)
@@ -246,52 +280,79 @@ struct NotchView: View {
                     recentRow(note)
                 } else if let hint = state.hint {
                     hintRow(hint)
+                } else if !hasHoverCards {
+                    HoverQuickStrip(volume: state.volume) {
+                        state.openShade(on: displayID, tab: .controls)
+                    }
                 }
             }
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .padding(.bottom, 14)
+        .foregroundStyle(UI.primaryText)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
     }
 
-    /// Clock and date on the left; status chips, battery capsule and notification bell on the right.
+    /// Compact, balanced Apple Native hover header: crisp time + date on the left; status badges,
+    /// monochrome battery pill, Search, Inbox, and Control Center actions on the right.
     private var statusRow: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(alignment: .center, spacing: 6) {
+            VStack(alignment: .leading, spacing: 0.5) {
                 Text(now, format: .dateTime.hour().minute())
-                    .font(UI.numeral(22))
-                    .tracking(-0.3)
+                    .font(.system(size: 16.5, weight: .semibold, design: .rounded))
+                    .tracking(-0.25)
                     .monospacedDigit()
-                Text(now, format: .dateTime.weekday(.wide).day().month(.abbreviated))
-                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(UI.primaryText)
+                Text(now, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(UI.secondaryText)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
             if settings.indicatorsEnabled {
                 IndicatorStrip(status: state.status, caffeine: state.caffeine, quiet: state.isQuiet)
             }
             BatteryBadge(status: state.status)
+            IconButton(
+                symbol: "magnifyingglass",
+                size: 24,
+                help: "Search (\(settings.hotkeyDescription))"
+            ) {
+                state.toggleLauncher()
+            }
             notificationsButton
+            IconButton(
+                symbol: "slider.horizontal.3",
+                size: 24,
+                help: "Open Control Center"
+            ) {
+                state.openShade(on: displayID, tab: .controls)
+            }
         }
-        .padding(.horizontal, 4)
-        .padding(.bottom, 2)
+        .padding(.horizontal, 2)
     }
 
     private var notificationsButton: some View {
         let count = state.unreadCount
-        return IconButton(symbol: "bell.fill", size: 28, help: "Open Shade") { state.toggleShade(on: displayID) }
-            .overlay(alignment: .topTrailing) {
-                if count > 0 {
-                    Text(count > 99 ? "99+" : "\(count)")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .frame(minWidth: 15, minHeight: 15)
-                        .background(UI.danger, in: Capsule())
-                        .offset(x: 4, y: -3)
-                }
+        return IconButton(
+            symbol: "bell.fill",
+            size: 24,
+            help: count > 0 ? "Open Inbox (\(count) unread)" : "Open Inbox"
+        ) {
+            state.openShade(on: displayID, tab: .notifications)
+        }
+        .overlay(alignment: .topTrailing) {
+            if count > 0 {
+                Text(count > 99 ? "99+" : "\(count)")
+                    .font(.system(size: 7.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(UI.onActiveSurface)
+                    .padding(.horizontal, 3.5)
+                    .frame(minWidth: 13, minHeight: 13)
+                    .background(UI.activeSurface, in: Capsule())
+                    .offset(x: 3.5, y: -2.5)
             }
+        }
     }
 
     private func recentRow(_ note: NotchNotification) -> some View {
@@ -299,45 +360,46 @@ struct NotchView: View {
         let line = hide
             ? note.headline
             : note.headline + (note.body.isEmpty ? "" : " · " + note.body)
-        return HStack(spacing: 10) {
+        return HStack(spacing: 9) {
             Image(nsImage: note.icon)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 24, height: 24)
+                .frame(width: 22, height: 22)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Circle().fill(note.category.tint).frame(width: 4.5, height: 4.5)
-                    Text(note.sourceLabel.uppercased()).font(UI.eyebrow).tracking(0.5).foregroundStyle(UI.secondaryText)
-                }
+                Text(note.sourceLabel.uppercased())
+                    .font(UI.sectionTitle)
+                    .tracking(0.55)
+                    .foregroundStyle(UI.secondaryText)
                 Text(line)
                     .font(UI.body(11))
+                    .foregroundStyle(UI.primaryText.opacity(0.92))
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             if !hide, settings.notificationDetectOTP, let code = note.otpCode {
                 Button { state.copyOTP(code) } label: {
                     Text(code)
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(.white)
+                        .foregroundStyle(UI.onActiveSurface)
                         .padding(.horizontal, 7)
                         .frame(height: 20)
-                        .background(UI.info.opacity(0.32), in: Capsule())
+                        .background(UI.activeSurface, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MonoPressableButtonStyle())
                 .help("Copy verification code \(code)")
             } else {
                 Text(NotificationBannerView.relative(note.date))
-                    .font(UI.caption())
-                    .foregroundStyle(UI.secondaryText)
+                    .font(UI.metaFont)
+                    .foregroundStyle(UI.tertiaryText)
             }
-            IconButton(symbol: "xmark", size: 20, help: "Clear") { state.clearLatest() }
+            IconButton(symbol: "xmark", size: 19, help: "Clear") { state.clearLatest() }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(UI.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(UI.cardEdge, lineWidth: 1))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(UI.tileFill, in: RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous).strokeBorder(UI.tileStroke, lineWidth: 0.7))
         .contentShape(Rectangle())
         .onTapGesture { state.open(note) }
     }
@@ -345,16 +407,15 @@ struct NotchView: View {
     /// A subtle, dismissible footer banner for permissions or setup tips.
     private func hintRow(_ hint: IslandHint) -> some View {
         let isAction = hint.settingsPane != nil
-        let tint = isAction ? UI.warning : UI.info
         let symbol = isAction ? "exclamationmark.triangle.fill" : "info.circle.fill"
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous)
 
-        return HStack(spacing: 9) {
+        return HStack(spacing: 8) {
             Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 24, height: 24)
-                .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(isAction ? UI.semanticWarning : UI.secondaryText)
+                .frame(width: 22, height: 22)
+                .background(UI.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             Text(hint.text)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(UI.secondaryText)
@@ -366,12 +427,12 @@ struct NotchView: View {
                     PrivacyPane.open(pane)
                 }
             }
-            IconButton(symbol: "xmark", size: 20, help: "Dismiss") { state.dismissHint() }
+            IconButton(symbol: "xmark", size: 19, help: "Dismiss") { state.dismissHint() }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(tint.opacity(0.08), in: shape)
-        .overlay(shape.strokeBorder(tint.opacity(0.18), lineWidth: 0.75))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(UI.tileFill, in: shape)
+        .overlay(shape.strokeBorder(UI.tileStroke, lineWidth: 0.7))
         .contentShape(shape)
         .onTapGesture { if let pane = hint.settingsPane { PrivacyPane.open(pane) } }
         .help(isAction ? "\(hint.text) Click to open System Settings." : hint.text)
@@ -379,20 +440,20 @@ struct NotchView: View {
 
     /// A newer release is out; lets the user update in one click or inspect release notes.
     private func updateRow(_ release: AppRelease) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return HStack(spacing: 9) {
+        let shape = RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous)
+        return HStack(spacing: 8) {
             Image(systemName: "arrow.down.circle.fill")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(UI.info)
-                .frame(width: 24, height: 24)
-                .background(UI.info.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(UI.primaryText)
+                .frame(width: 22, height: 22)
+                .background(UI.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
                 Text("Update Available · v\(release.version)")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.94))
+                    .foregroundStyle(UI.primaryText)
                     .lineLimit(1)
-                Text("Tap for release notes or update in place")
-                    .font(.system(size: 9.5, weight: .medium))
+                Text("Click for release notes or update in place")
+                    .font(UI.metaFont)
                     .foregroundStyle(UI.secondaryText)
                     .lineLimit(1)
             }
@@ -402,10 +463,10 @@ struct NotchView: View {
                 Updater.shared.triggerPrimaryUpdateAction()
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(UI.info.opacity(0.12), in: shape)
-        .overlay(shape.strokeBorder(UI.info.opacity(0.28), lineWidth: 0.75))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(UI.tileFill, in: shape)
+        .overlay(shape.strokeBorder(UI.tileStroke, lineWidth: 0.7))
         .contentShape(shape)
         .onTapGesture { UpdateAlertWindowController.shared.show(release: release, isPreview: false) }
         .help("View what's new in KramaIsland \(release.version)")
@@ -727,31 +788,36 @@ struct BatteryBadge: View {
 
     var body: some View {
         let info = status.battery
-        let lpmYellow = Color(red: 1.0, green: 0.80, blue: 0.0)
-        let tint: Color = info.isLowPowerMode ? lpmYellow
-            : info.onAC ? UI.success
-            : info.percent <= 20 ? UI.danger
-            : info.percent <= 30 ? UI.warning
-            : .white.opacity(0.88)
+        let tint: Color = {
+            if info.percent <= 20 && !info.onAC { return UI.semanticCritical }
+            if info.isLowPowerMode || (info.percent <= 30 && !info.onAC) { return UI.semanticWarning }
+            if info.onAC && info.percent < 100 { return UI.semanticPositive }
+            return UI.primaryText.opacity(0.86)
+        }()
 
         Button {
             PrivacyPane.open(PrivacyPane.battery)
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4.5) {
                 Image(systemName: Self.symbol(percent: info.percent, onAC: info.onAC, isOptimizedHold: info.isOptimizedHold))
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(tint)
                 Text("\(info.percent)%")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(info.percent <= 20 && !info.onAC ? UI.danger : .white.opacity(0.92))
+                    .foregroundStyle(info.percent <= 20 && !info.onAC ? UI.semanticCritical : UI.primaryText.opacity(0.90))
             }
-            .padding(.horizontal, 9)
-            .frame(height: 28)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
             .background(UI.controlFill, in: Capsule())
-            .overlay(Capsule().strokeBorder(info.isLowPowerMode ? lpmYellow.opacity(0.32) : UI.cardStroke, lineWidth: 0.75))
+            .overlay(
+                Capsule().strokeBorder(
+                    info.isLowPowerMode ? UI.semanticWarning.opacity(0.32) : Color.white.opacity(0.08),
+                    lineWidth: 0.65
+                )
+            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MonoPressableButtonStyle())
         .help(tooltip(for: info))
     }
 
@@ -777,5 +843,83 @@ struct BatteryBadge: View {
         case ..<85: return "battery.75percent"
         default: return "battery.100percent"
         }
+    }
+}
+
+/// Minimal monochrome glanceable footer shown inside the Hover Island when no media/timer/calendar
+/// card is active: observes live CoreAudio state for instant mute feedback and 1-click Control Center access.
+private struct HoverQuickStrip: View {
+    @ObservedObject var volume: VolumeController
+    let onOpenControlCenter: () -> Void
+    @State private var volumeHovering = false
+
+    var body: some View {
+        VStack(spacing: 7) {
+            HairlineDivider()
+            HStack(spacing: 8) {
+                Button {
+                    Feedback.tap()
+                    volume.toggleMute(showHUD: false)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: volume.isMuted ? "speaker.slash.fill" : volume.deviceSymbol)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(volume.isMuted ? UI.semanticCritical : UI.secondaryText)
+                        Text(volume.deviceName)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(volumeHovering ? UI.primaryText : UI.secondaryText)
+                            .lineLimit(1)
+                        Text("·")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(UI.tertiaryText)
+                        Text(volume.isMuted ? "Muted" : "\(Int((volume.effectiveVolume * 100).rounded()))%")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(volume.isMuted ? UI.semanticCritical : UI.primaryText.opacity(0.88))
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(volumeHovering ? UI.tileHoverFill : UI.tileFill, in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(
+                            volumeHovering ? Color.white.opacity(0.14) : UI.tileStroke,
+                            lineWidth: 0.6
+                        )
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(MonoPressableButtonStyle())
+                .onHover { volumeHovering = $0 }
+                .animation(UI.smoothTransition, value: volumeHovering)
+                .help(volume.isMuted ? "Unmute \(volume.deviceName)" : "Mute \(volume.deviceName)")
+
+                Spacer(minLength: 4)
+
+                PillButton(
+                    title: "Control Center",
+                    symbol: "chevron.down",
+                    small: true,
+                    help: "Expand full Control Center",
+                    action: onOpenControlCenter
+                )
+            }
+        }
+    }
+}
+
+/// Real macOS frosted dark glassmorphism backdrop for the open Control Center & Launcher surfaces.
+private struct IslandGlassBackdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = .hudWindow
+        nsView.state = .active
     }
 }
