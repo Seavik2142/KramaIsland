@@ -535,6 +535,9 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private var lidInterestObject: io_object_t = IO_OBJECT_NULL
     private var lastObservedLidClosed = false
     private var pendingWakeScan = false
+    private var shieldArmedForSleep = false
+    private var lastSleepOrLidClosedAt: CFTimeInterval = 0
+    private var lastWakeSignalAt: CFTimeInterval = 0
     private var wakeSettleWork: DispatchWorkItem?
     private var lockReleasePollTimer: Timer?
     private var lockReleasePollStartedAt: CFTimeInterval = 0
@@ -828,9 +831,41 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         guard !Self.isSystemScreenLockedNow() else { return }
         stopLockReleaseWatcher()
         isScreenLocked = false
-        awayLastPresenceAt = CACurrentMediaTime()
+        let now = CACurrentMediaTime()
+        awayLastPresenceAt = now
         awayMissingSince = nil
-        let shouldScan = pendingWakeScan || AppSettings.shared.faceScanOnWake
+
+        let s = AppSettings.shared
+        // On modern macOS, turning off the display or closing the lid fires `screenIsLocked`
+        // immediately even when macOS's Lock Screen password delay hasn't elapsed yet; on wake,
+        // WindowServer auto-fires `screenIsUnlocked` within ~1 s without asking for a password.
+        // Restore KramaIsland's full-screen Privacy Shield + Dynamic Island Face Scan in that case
+        // so sleep / lid-open always gets a seamless hands-free Face ID unlock experience.
+        let wokeWithoutPasswordPrompt = shieldArmedForSleep
+            && lastWakeSignalAt > 0
+            && (now - lastWakeSignalAt) < 1.25
+
+        if s.faceScanEnabled && s.faceScanShieldOnSleep && wokeWithoutPasswordPrompt {
+            shieldArmedForSleep = false
+            pendingWakeScan = false
+            if phase == .idle && (now - lastWakeScanStartedAt) > 2.2 {
+                lastWakeScanStartedAt = now
+                if !isShieldActive {
+                    activatePrivacyShield(autoScan: true, enableAutoReturn: true)
+                } else {
+                    shieldActivatedAt = now
+                    if !NSScreen.screens.isEmpty {
+                        FacePrivacyShieldController.shared.show(engine: self)
+                    }
+                    startShieldAutoReturnWatchers()
+                    startScan(reason: .unlockShield)
+                }
+            }
+            return
+        }
+
+        shieldArmedForSleep = false
+        let shouldScan = pendingWakeScan || s.faceScanOnWake
         pendingWakeScan = false
         guard shouldScan else { return }
         handleSystemUnlockScan(delay: 0.45)
@@ -846,17 +881,23 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         stopShieldAutoReturnWatchers()
 
         isScreenLocked = Self.isSystemScreenLockedNow()
+        lastSleepOrLidClosedAt = CACurrentMediaTime()
         guard s.faceScanEnabled else { return }
         if s.faceScanShieldOnSleep || s.faceScanOnWake {
             pendingWakeScan = true
+        }
+        if s.faceScanShieldOnSleep {
+            shieldArmedForSleep = true
         }
         if s.faceScanPrivacyLock {
             isPrivacyUnlocked = false
         }
 
         // Raise the frosted Privacy Shield ahead of sleep / lid close when macOS hasn't locked
-        // the screen itself (camera remains completely off while asleep).
-        if s.faceScanShieldOnSleep && !isScreenLocked && source != .lidClosed {
+        // the screen itself (skip lid-close pre-shield only when an external monitor stays active
+        // for clamshell desk mode). Camera remains completely off while asleep.
+        let allowPreShield = (source != .lidClosed || NSScreen.screens.count <= 1)
+        if s.faceScanShieldOnSleep && !isScreenLocked && allowPreShield {
             if !isShieldActive {
                 activatePrivacyShield(autoScan: false, enableAutoReturn: false)
             }
@@ -878,15 +919,22 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             if s.faceScanShieldOnSleep || s.faceScanOnWake {
                 pendingWakeScan = true
             }
+            if s.faceScanShieldOnSleep {
+                shieldArmedForSleep = true
+            }
             return
         }
 
+        lastWakeSignalAt = CACurrentMediaTime()
         if s.faceScanShieldOnSleep || s.faceScanOnWake {
             pendingWakeScan = true
         }
+        if s.faceScanShieldOnSleep {
+            shieldArmedForSleep = true
+        }
 
-        // If macOS's native Lock Screen is currently active, stay out of its way and watch for unlock
-        // (both via notifications AND kernel session polling so dropped notifications never miss).
+        // If macOS's native Lock Screen / wake curtain is currently active, stay out of its way
+        // and watch for unlock (both via notifications AND kernel session polling).
         if lockedNow {
             if isShieldActive {
                 dismissPrivacyShield()
@@ -905,6 +953,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
         // Shield all awake displays immediately with zero unprotected desktop flash.
         if s.faceScanShieldOnSleep {
+            shieldArmedForSleep = false
             if !isShieldActive {
                 activatePrivacyShield(autoScan: false, enableAutoReturn: true)
             } else {

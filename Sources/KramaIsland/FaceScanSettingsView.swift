@@ -462,13 +462,15 @@ struct FaceScanSettingsView: View {
                 }
             }
             if settings.faceScanShieldOnSleep {
-                HStack(spacing: 7) {
+                HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "info.circle")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                    Text("For hands-free Face Scan right when lifting your lid, set macOS Lock Screen password delay to 5 min+.")
+                        .padding(.top, 1.5)
+                    Text("macOS does not allow third-party apps to draw or scan on Apple’s native Password/Touch ID Lock Screen. To unlock with KramaIsland Face Scan on every sleep or lid open, click Lock Screen… and set \"Require password after screen saver begins or display is turned off\" to 1 hour or Never (KramaIsland will still lock macOS natively after 3 unrecognized face attempts).")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .lineSpacing(1.5)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                 }
