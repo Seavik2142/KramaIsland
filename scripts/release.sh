@@ -1,7 +1,7 @@
 #!/bin/zsh
 # One-command release publisher for KramaIsland.
 # Usage: scripts/release.sh <version> [notes-file]
-# Example: scripts/release.sh 1.6.0
+# Example: scripts/release.sh 1.6.1
 #
 # What this does automatically:
 #   1. Updates version references in scripts/make-dmg.sh and README.md.
@@ -18,7 +18,7 @@ VERSION="${1:-}"
 NOTES_FILE="${2:-}"
 if [[ -z "$VERSION" ]]; then
   echo "Usage: scripts/release.sh <version> [notes-file]"
-  echo "Example: scripts/release.sh 1.6.0"
+  echo "Example: scripts/release.sh 1.6.1"
   exit 1
 fi
 VERSION="${VERSION#v}"

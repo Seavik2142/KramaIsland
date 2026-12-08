@@ -108,7 +108,9 @@ final class MenuBarController: NSObject {
         let launcher = menu.addItem(withTitle: "Search Apps", action: #selector(launcherAction), keyEquivalent: "")
         launcher.target = self
         menu.addItem(withTitle: "Face Scan", action: #selector(runFaceScan), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Activate Privacy Shield", action: #selector(activatePrivacyShield), keyEquivalent: "").target = self
+        let shield = menu.addItem(withTitle: "Lock with Dynamic Island (Privacy Shield)", action: #selector(activatePrivacyShield), keyEquivalent: "l")
+        shield.keyEquivalentModifierMask = [.control, .option]
+        shield.target = self
         let layoutItem = menu.addItem(withTitle: "Window Layout", action: nil, keyEquivalent: "")
         layoutItem.submenu = buildWindowMenu()
         menu.addItem(.separator())

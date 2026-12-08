@@ -1097,7 +1097,7 @@ final class IslandState: ObservableObject {
             QuickAction(id: "facescan.run", title: "Run Face Scan", symbol: "faceid", keywords: ["face", "scan", "faceid", "unlock", "verify", "camera", "biometric", "security"]) { [weak self] in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.triggerFaceScan(reason: .manual) }
             },
-            QuickAction(id: "facescan.shield", title: "Activate MacBook Privacy Shield", symbol: "lock.shield.fill", keywords: ["privacy", "shield", "lock", "face", "touchid", "security", "hide", "screen"]) {
+            QuickAction(id: "facescan.shield", title: "Lock with Dynamic Island (Privacy Shield · ⌃⌥L)", symbol: "lock.shield.fill", keywords: ["privacy", "shield", "lock", "face", "touchid", "security", "hide", "screen", "island"]) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { FaceScanEngine.shared.activatePrivacyShield() }
             },
             QuickAction(id: "facescan.settings", title: "Face Scan Security Settings", symbol: "gearshape.fill", keywords: ["face", "scan", "faceid", "enroll", "privacy", "away", "lock", "settings", "security"]) {

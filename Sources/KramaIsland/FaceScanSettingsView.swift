@@ -541,8 +541,8 @@ struct FaceScanSettingsView: View {
             SettingDivider()
             SettingRow(
                 symbol: "lock.shield.fill", tint: emerald,
-                title: "MacBook Privacy Shield",
-                subtitle: "Cover all displays immediately until unlocked by Face Scan or Touch ID"
+                title: "MacBook Privacy Shield (⌃⌥L)",
+                subtitle: "Press ⌃⌥L anytime to lock all displays with Dynamic Island + Face Scan or Touch ID"
             ) {
                 Button("Lock Now") {
                     engine.activatePrivacyShield()
