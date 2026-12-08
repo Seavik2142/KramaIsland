@@ -94,7 +94,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.panels.ensureVisibleIfNeeded()
             self?.state.toggleLauncher()
         }
-        hotkey.extraHandler = { code, flags in WindowManager.shared.handleShortcut(keyCode: code, flags: flags) }
+        hotkey.extraHandler = { [weak self] code, flags in
+            let relevant: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+            if code == 37 && flags.intersection(relevant) == [.maskControl, .maskAlternate] { // ⌃⌥L
+                DispatchQueue.main.async {
+                    if self?.state.isShadeOpen == true { self?.state.closeShade() }
+                    if self?.state.isLauncherOpen == true { self?.state.closeLauncher() }
+                    FaceScanEngine.shared.activatePrivacyShield()
+                }
+                return true
+            }
+            return WindowManager.shared.handleShortcut(keyCode: code, flags: flags)
+        }
         installHotkey()
         state.setAccessibilityGranted(AXIsProcessTrusted())
         NotificationCenter.default.addObserver(forName: .notchHotkeyChanged, object: nil, queue: .main) { [weak self] _ in
@@ -318,9 +329,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let code = UInt16(settings.hotkeyKeyCode)
         let flags = settings.hotkeyFlags.intersection([.command, .option, .control, .shift])
         let handler: (NSEvent) -> Void = { [weak self] event in
-            guard event.keyCode == code,
-                  event.modifierFlags.intersection([.command, .option, .control, .shift]) == flags
-            else { return }
+            let cleanFlags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 37 && cleanFlags == [.control, .option] { // ⌃⌥L Privacy Shield Lock
+                DispatchQueue.main.async {
+                    if self?.state.isShadeOpen == true { self?.state.closeShade() }
+                    if self?.state.isLauncherOpen == true { self?.state.closeLauncher() }
+                    FaceScanEngine.shared.activatePrivacyShield()
+                }
+                return
+            }
+            guard event.keyCode == code, cleanFlags == flags else { return }
             self?.state.toggleLauncher()
         }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handler)

@@ -196,26 +196,24 @@ struct ShadeContent: View {
         Menu {
             Button {
                 state.closeShade()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                    FaceScanEngine.shared.activatePrivacyShield()
+                }
+            } label: {
+                Label("Lock with Dynamic Island (⌃⌥L)", systemImage: "lock.shield.fill")
+            }
+            Divider()
+            Button {
+                state.closeShade()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { QuickSystem.lockScreen() }
             } label: {
-                Label("Lock Screen", systemImage: "lock.fill")
+                Label("macOS Lock Screen", systemImage: "lock.fill")
             }
             Button {
                 state.closeShade()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { QuickSystem.sleepMac() }
             } label: {
                 Label("Sleep Mac", systemImage: "moon.zzz.fill")
-            }
-            if settings.faceScanEnabled {
-                Divider()
-                Button {
-                    state.closeShade()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
-                        FaceScanEngine.shared.activatePrivacyShield()
-                    }
-                } label: {
-                    Label("Activate Privacy Shield", systemImage: "lock.shield.fill")
-                }
             }
         } label: {
             Image(systemName: "power")
