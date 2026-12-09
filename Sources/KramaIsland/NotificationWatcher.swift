@@ -676,17 +676,19 @@ final class NotificationWatcher: ObservableObject {
 
     private func loadHistory(resetDismissed: Bool = false) {
         guard let db else { return }
-        // Load all active real notifications currently held in macOS Notification Center (`usernoted`
-        // automatically deletes cleared alerts from `record`, so no artificial 24h cutoff is needed).
+        // Load active real notifications from macOS Notification Center within the past 7 days so
+        // recent alerts sync accurately while months-old uncollected macOS ghost rows stay hidden.
+        let weekAgo = Date().timeIntervalSinceReferenceDate - 7 * 24 * 3600
         let sql = """
             SELECT r.rec_id, a.identifier, r.data, r.delivered_date, hex(r.uuid)
             FROM record r JOIN app a ON a.app_id = r.app_id
-            WHERE r.delivered_date > 0
+            WHERE r.delivered_date > ?
             ORDER BY r.delivered_date DESC LIMIT 80
             """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, weekAgo)
 
         var history: [NotchNotification] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
