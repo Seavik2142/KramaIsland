@@ -754,6 +754,7 @@ private struct QuickControlsSurface: View {
     let transitionAnimation: Animation
 
     @ObservedObject private var caffeine = Caffeine.shared
+    @ObservedObject private var security = SecurityShieldEngine.shared
     @State private var dark = QuickSystem.isDarkMode
     @State private var wifi: Bool?
     @State private var isMirroringDisplay = QuickSystem.isScreenMirroringActive
@@ -762,11 +763,14 @@ private struct QuickControlsSurface: View {
 
     private var secondarySummary: String {
         var parts: [String] = []
+        if security.unacknowledgedThreatCount > 0 {
+            parts.append("\(security.unacknowledgedThreatCount) Alert\(security.unacknowledgedThreatCount == 1 ? "" : "s")")
+        }
         if bluetooth.isPoweredOn {
             parts.append(bluetooth.connectedCount > 0 ? "BT \(bluetooth.connectedCount)" : "BT")
         }
         if volume.isMicMuted { parts.append("Mic Muted") }
-        parts.append("Tools")
+        parts.append("Shield")
         parts.append("Network")
         return parts.prefix(3).joined(separator: " · ")
     }
@@ -992,8 +996,99 @@ private struct QuickControlsSurface: View {
                 RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
                     .strokeBorder(UI.tileStroke, lineWidth: 0.6)
             )
+
+            // Row 5: On-Device Security Guard (File Threat Scanner + Mac Intrusion Check)
+            securityGuardRow
         }
         .padding(.top, 1)
+    }
+
+    private var securityGuardRow: some View {
+        let threatCount = security.unacknowledgedThreatCount
+        let statusColor: Color = threatCount > 0 ? security.highestActiveSeverity.tint : UI.semanticPositive
+        let statusText: String = {
+            if security.isScanning { return "Scanning…" }
+            if threatCount > 0 { return "\(threatCount) Threat\(threatCount == 1 ? "" : "s")" }
+            guard AppSettings.shared.securityGuardEnabled else { return "Shield Off" }
+            switch SecurityProtectionLevel.current {
+            case .veryHigh: return "Shield Max"
+            case .high: return "Shield High"
+            case .standard: return "Shield Active"
+            }
+        }()
+
+        return HStack(spacing: 6) {
+            Button {
+                Feedback.tap()
+                state.closeShade()
+                SettingsWindowController.shared.show(tab: "security")
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(AppSettings.shared.securityGuardEnabled ? statusColor : UI.tertiaryText)
+                        .frame(width: 6, height: 6)
+                    Text(statusText)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(threatCount > 0 ? statusColor : UI.primaryText.opacity(0.88))
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(MonoPressableButtonStyle())
+            .help("Open Security Guard dashboard (file scanner & intrusion monitor)")
+
+            Spacer(minLength: 4)
+
+            Button {
+                Feedback.tap()
+                state.closeShade()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    SecurityShieldEngine.shared.pickAndScanFile()
+                }
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "doc.badge.gearshape")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text("Scan File")
+                        .font(.system(size: 9.5, weight: .medium))
+                }
+                .foregroundStyle(UI.primaryText.opacity(0.90))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(UI.controlFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(UI.tileStroke, lineWidth: 0.6))
+            }
+            .buttonStyle(MonoPressableButtonStyle())
+            .help("Scan any file, app, DMG, or script for malware & spoofing")
+
+            Button {
+                Feedback.tap()
+                state.closeShade()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    SecurityShieldEngine.shared.runFullMacSecurityCheck(showResultInIsland: true)
+                }
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "checkmark.shield")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text("Mac Check")
+                        .font(.system(size: 9.5, weight: .medium))
+                }
+                .foregroundStyle(UI.primaryText.opacity(0.90))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(UI.controlFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(UI.tileStroke, lineWidth: 0.6))
+            }
+            .buttonStyle(MonoPressableButtonStyle())
+            .help("Check MacBook for remote intrusions, unauthorized LaunchAgents & Firewall status")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5.5)
+        .background(UI.tileFill, in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
+                .strokeBorder(threatCount > 0 ? statusColor.opacity(0.35) : UI.tileStroke, lineWidth: 0.6)
+        )
     }
 
     private var bluetoothInlineTile: some View {

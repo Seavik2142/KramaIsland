@@ -9,6 +9,7 @@ enum IslandMode: Equatable {
     case faceScan    // iPhone Face ID-style Dynamic Island scan & verification capsule
     case volume      // dedicated flagship interactive volume HUD (replaces native macOS volume OSD)
     case activity    // a short live-activity HUD: charger, download, AirPods, timer done…
+    case securityAlert // file threat scan result, unauthorized persistence, or active intrusion alert
     case banner      // a notification dropped in
     case expanded    // hover: status, timer, next event, media card
     case smartTiling // dragging a window onto the island: interactive layout picker & multi-window session
@@ -90,6 +91,7 @@ struct IslandLayout: Equatable {
         case .faceScan: return 34
         case .volume: return 22
         case .activity: return 20
+        case .securityAlert: return 24
         case .smartTiling: return 24
         default: return 28
         }
@@ -124,6 +126,8 @@ struct IslandLayout: Equatable {
             return min(compactOpen, max(w + 180, 384))
         case .activity:
             return min(compactOpen, max(w + 200, 384))
+        case .securityAlert:
+            return min(maxScreenBody, max(w + 236, 444))
         case .banner:
             return compactOpen
         case .expanded:

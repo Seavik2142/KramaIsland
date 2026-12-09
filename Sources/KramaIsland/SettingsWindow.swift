@@ -60,7 +60,7 @@ final class SettingsWindowController {
 // MARK: - Sidebar model
 
 private enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, mouseSound, faceScan, modules, visibility, permissions, updates, about
+    case general, mouseSound, faceScan, security, modules, visibility, permissions, updates, about
 
     var id: String { rawValue }
 
@@ -68,6 +68,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .mouseSound: return "Mouse Sound"
         case .faceScan: return "Face Scan"
+        case .security: return "Security"
         case .permissions: return "Privacy"
         default: return title
         }
@@ -78,6 +79,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .mouseSound: return "Mouse Click Sounds"
         case .faceScan: return "Face Scan"
+        case .security: return "Security Guard"
         case .modules: return "Modules"
         case .visibility: return "Visibility"
         case .permissions: return "Privacy & Permissions"
@@ -91,6 +93,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: return "Island sizing, startup behavior, global shortcut, window tiling, and appearance."
         case .mouseSound: return "Studio-crafted acoustic feedback for left and right clicks with independent tone control."
         case .faceScan: return "On-device biometric recognition, Privacy Shield, and hands-free MacBook unlock."
+        case .security: return "On-device file threat scanning, persistence guard, remote intrusion monitor, and macOS posture."
         case .modules: return "Live activities, notification capture, volume & battery alerts, and shade widgets."
         case .visibility: return "Display placement, Quiet Mode, breakthrough alerts, and full-screen auto-hide."
         case .permissions: return "On-device privacy controls, macOS permission grants, and local data."
@@ -104,6 +107,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: return "gearshape.fill"
         case .mouseSound: return "computermouse.fill"
         case .faceScan: return "faceid"
+        case .security: return "checkmark.shield.fill"
         case .modules: return "square.grid.2x2.fill"
         case .visibility: return "eye.fill"
         case .permissions: return "lock.shield.fill"
@@ -117,6 +121,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: return Color(red: 0.45, green: 0.52, blue: 0.62)
         case .mouseSound: return Color(red: 0.18, green: 0.66, blue: 0.88)
         case .faceScan: return Color(red: 0.16, green: 0.78, blue: 0.54)
+        case .security: return Color(red: 0.92, green: 0.30, blue: 0.32)
         case .modules: return Color(red: 0.38, green: 0.48, blue: 0.98)
         case .visibility: return Color(red: 0.68, green: 0.44, blue: 0.98)
         case .permissions: return Color(red: 0.22, green: 0.78, blue: 0.46)
@@ -133,6 +138,7 @@ struct SettingsView: View {
     @ObservedObject private var router = SettingsRouter.shared
     @ObservedObject private var updater = Updater.shared
     @ObservedObject private var volume = VolumeController.shared
+    @ObservedObject private var security = SecurityShieldEngine.shared
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @State private var recording = false
     @State private var accent: Color = Theme.accent
@@ -263,7 +269,9 @@ struct SettingsView: View {
                     .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? .primary : .secondary)
                 Spacer()
-                if pane == .permissions, hasPermissionIssue {
+                if pane == .security, security.unacknowledgedThreatCount > 0 {
+                    Circle().fill(security.highestActiveSeverity.tint).frame(width: 7, height: 7)
+                } else if pane == .permissions, hasPermissionIssue {
                     Circle().fill(Color.orange).frame(width: 7, height: 7)
                 } else if pane == .updates, updater.available != nil {
                     Circle().fill(Color.accentColor).frame(width: 7, height: 7)
@@ -298,6 +306,7 @@ struct SettingsView: View {
                 case .general: generalPane
                 case .mouseSound: MouseSoundSettingsView()
                 case .faceScan: FaceScanSettingsView()
+                case .security: SecuritySettingsView()
                 case .modules: modulesPane
                 case .visibility: visibilityPane
                 case .permissions: permissionsPane

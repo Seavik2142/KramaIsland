@@ -264,9 +264,10 @@ struct IslandDropZonesView: View {
 
     @State private var airDropTargeted = false
     @State private var shelfTargeted = false
+    @State private var scanTargeted = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if settings.airDropEnabled {
                 dropZoneTile(
                     symbol: "dot.radiowaves.left.and.right",
@@ -298,14 +299,31 @@ struct IslandDropZonesView: View {
                     if targeted { Feedback.tap() }
                 }
             }
+
+            if settings.securityGuardEnabled {
+                dropZoneTile(
+                    symbol: "checkmark.shield.fill",
+                    title: "Scan File",
+                    subtitle: "Check threats",
+                    tint: UI.semanticPositive,
+                    isTargeted: scanTargeted
+                )
+                .onDrop(of: ShelfStore.acceptedDropTypes, isTargeted: $scanTargeted) { providers in
+                    handleSecurityScanDrop(providers)
+                }
+                .onChange(of: scanTargeted) { targeted in
+                    if targeted { Feedback.tap() }
+                }
+            }
         }
         .padding(.vertical, 4)
         .onChange(of: airDropTargeted) { _ in syncCombinedTarget() }
         .onChange(of: shelfTargeted) { _ in syncCombinedTarget() }
+        .onChange(of: scanTargeted) { _ in syncCombinedTarget() }
     }
 
     private func syncCombinedTarget() {
-        if airDropTargeted || shelfTargeted {
+        if airDropTargeted || shelfTargeted || scanTargeted {
             state.setDragTargeted(true, on: displayID)
         }
     }
@@ -333,6 +351,19 @@ struct IslandDropZonesView: View {
         return true
     }
 
+    private func handleSecurityScanDrop(_ providers: [NSItemProvider]) -> Bool {
+        state.suppressHover(for: 0.75)
+        ShelfStore.resolveDroppedURLs(from: providers) { urls, _ in
+            state.setDragTargeted(false, on: displayID)
+            state.setHovering(false, on: displayID)
+            guard !urls.isEmpty else { return }
+            for url in urls {
+                SecurityShieldEngine.shared.scanFile(url, isManual: true)
+            }
+        }
+        return true
+    }
+
     private func dropZoneTile(
         symbol: String,
         title: String,
@@ -354,16 +385,18 @@ struct IslandDropZonesView: View {
 
             VStack(spacing: 1.5) {
                 Text(title)
-                    .font(UI.title(12.5))
+                    .font(UI.title(12))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
                 Text(subtitle)
-                    .font(UI.caption(10))
+                    .font(UI.caption(9.5))
                     .foregroundStyle(isTargeted ? .white.opacity(0.85) : UI.secondaryText)
+                    .lineLimit(1)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
-        .padding(.horizontal, 10)
+        .padding(.vertical, 14)
+        .padding(.horizontal, 8)
         .background(isTargeted ? tint.opacity(0.22) : UI.cardFill, in: shape)
         .overlay(
             shape.strokeBorder(

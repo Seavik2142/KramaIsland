@@ -111,6 +111,8 @@ final class MenuBarController: NSObject {
         let shield = menu.addItem(withTitle: "Lock with Dynamic Island (Privacy Shield)", action: #selector(activatePrivacyShield), keyEquivalent: "l")
         shield.keyEquivalentModifierMask = [.control, .option]
         shield.target = self
+        let securityItem = menu.addItem(withTitle: "Security Guard", action: nil, keyEquivalent: "")
+        securityItem.submenu = buildSecurityMenu()
         let layoutItem = menu.addItem(withTitle: "Window Layout", action: nil, keyEquivalent: "")
         layoutItem.submenu = buildWindowMenu()
         menu.addItem(.separator())
@@ -140,6 +142,20 @@ final class MenuBarController: NSObject {
     @objc private func launcherAction() { openLauncher?() }
     @objc private func runFaceScan() { IslandState.shared?.triggerFaceScan(reason: .manual) }
     @objc private func activatePrivacyShield() { FaceScanEngine.shared.activatePrivacyShield() }
+    @objc private func scanFileSecurity() { SecurityShieldEngine.shared.pickAndScanFile() }
+    @objc private func runMacSecurityCheck() { SecurityShieldEngine.shared.runFullMacSecurityCheck(showResultInIsland: true) }
+    @objc private func setSecurityLevel(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        AppSettings.shared.securityProtectionLevel = raw
+        SecurityShieldEngine.shared.syncWithSettings()
+        SecurityShieldEngine.shared.refreshPostureAsync()
+        if let sub = sender.menu {
+            for item in sub.items where item.action == #selector(setSecurityLevel(_:)) {
+                item.state = (item.representedObject as? String) == raw ? .on : .off
+            }
+        }
+    }
+    @objc private func openSecuritySettings() { SettingsWindowController.shared.show(tab: "security") }
     @objc private func airDropFiles() { AirDropManager.shared.pickAndSendFiles() }
     @objc private func openAirDrop() { AirDropManager.shared.openAirDropWindow() }
     @objc private func settings() { openSettings?() }
@@ -166,6 +182,32 @@ final class MenuBarController: NSObject {
     }
     @objc private func restart() { QuickSystem.relaunch() }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    // MARK: - Security Guard Submenu
+
+    private func buildSecurityMenu() -> NSMenu {
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        sub.delegate = self
+        sub.addItem(withTitle: "Scan File for Threats…", action: #selector(scanFileSecurity), keyEquivalent: "").target = self
+        sub.addItem(withTitle: "Run Deep Mac Security & Malware Check", action: #selector(runMacSecurityCheck), keyEquivalent: "").target = self
+        sub.addItem(.separator())
+        let hdr = NSMenuItem(title: "Protection Level", action: nil, keyEquivalent: "")
+        hdr.isEnabled = false
+        sub.addItem(hdr)
+        let currentRaw = SecurityProtectionLevel.current.rawValue
+        for level in SecurityProtectionLevel.allCases {
+            let item = NSMenuItem(title: level == .veryHigh ? "Very High (Recommended)" : level.title,
+                                  action: #selector(setSecurityLevel(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = level.rawValue
+            item.state = (level.rawValue == currentRaw) ? .on : .off
+            sub.addItem(item)
+        }
+        sub.addItem(.separator())
+        sub.addItem(withTitle: "Security Guard Settings…", action: #selector(openSecuritySettings), keyEquivalent: "").target = self
+        return sub
+    }
 
     // MARK: - Window Layout Submenu
 
@@ -238,7 +280,15 @@ extension MenuBarController: NSMenuDelegate {
                 for subItem in sub.items where subItem.action == #selector(runCustomGridTile) {
                     subItem.title = "Tile Project Grid (\(s.customGridLabel))   ⌃⌥G"
                 }
+                let currentRaw = SecurityProtectionLevel.current.rawValue
+                for subItem in sub.items where subItem.action == #selector(setSecurityLevel(_:)) {
+                    subItem.state = (subItem.representedObject as? String) == currentRaw ? .on : .off
+                }
             }
+        }
+        let currentRaw = SecurityProtectionLevel.current.rawValue
+        for item in menu.items where item.action == #selector(setSecurityLevel(_:)) {
+            item.state = (item.representedObject as? String) == currentRaw ? .on : .off
         }
         for item in menu.items where item.action == #selector(toggleQuiet) {
             item.state = s.quietManualOn ? .on : .off
