@@ -39,7 +39,7 @@ struct NotchView: View {
         // sizes while the outgoing state fades out on top of the incoming one (clipped by the shape)
         // instead of stacking above it and pushing it down.
         let shape = IslandSurfaceShape(radius: layout.cornerRadius, shoulder: layout.shoulderRadius)
-        let usesGlassSurface = (layout.mode == .shade || layout.mode == .launcher || layout.mode == .smartTiling || layout.mode == .expanded)
+        let usesGlassSurface = (layout.mode == .shade || layout.mode == .launcher || layout.mode == .smartTiling || layout.mode == .expanded || layout.mode == .securityAlert)
         return IslandSurfaceLayout(mode: layout.mode) {
             content(layout, g)
         }
@@ -64,7 +64,15 @@ struct NotchView: View {
         }
         .clipShape(shape)
         .overlay {
-            if layout.mode != .collapsed && layout.mode != .compact {
+            if layout.mode == .securityAlert, let alert = state.securityAlert {
+                IslandSurfaceBorderShape(radius: layout.cornerRadius, shoulder: layout.shoulderRadius)
+                    .stroke(
+                        LinearGradient(colors: [alert.severity.tint.opacity(0.50), alert.severity.tint.opacity(0.18)],
+                                       startPoint: .top, endPoint: .bottom),
+                        lineWidth: 0.9
+                    )
+                    .allowsHitTesting(false)
+            } else if layout.mode != .collapsed && layout.mode != .compact {
                 IslandSurfaceBorderShape(radius: layout.cornerRadius, shoulder: layout.shoulderRadius)
                     .stroke(
                         LinearGradient(colors: [.white.opacity(usesGlassSurface ? 0.16 : 0.05), .white.opacity(0.08)],
@@ -98,7 +106,7 @@ struct NotchView: View {
         .contentShape(shape)
         .onTapGesture {
             switch layout.mode {
-            case .banner, .volume: break    // interactive HUD / banner handles its own taps & buttons
+            case .banner, .volume, .securityAlert: break    // interactive HUD / banner handles its own taps & buttons
             case .hello: state.dismissHello()
             case .faceScan: state.faceScan.cancelScan()
             case .activity:
@@ -120,11 +128,13 @@ struct NotchView: View {
             get: { state.isDragTargeted && state.activeDisplayID == displayID },
             set: { state.setDragTargeted($0, on: displayID) }
         )) { providers in
-            guard settings.airDropEnabled || settings.shelfEnabled else { return false }
+            guard settings.airDropEnabled || settings.shelfEnabled || settings.securityGuardEnabled else { return false }
             ShelfStore.resolveDroppedURLs(from: providers) { urls, temps in
                 state.setDragTargeted(false, on: displayID)
                 guard !urls.isEmpty else { return }
-                if settings.airDropEnabled && !settings.shelfEnabled {
+                if !settings.airDropEnabled && !settings.shelfEnabled && settings.securityGuardEnabled {
+                    for url in urls { SecurityShieldEngine.shared.scanFile(url, isManual: true) }
+                } else if settings.airDropEnabled && !settings.shelfEnabled {
                     AirDropManager.shared.send(urls, temporaryURLs: temps)
                 } else {
                     state.shelf.add(urls)
@@ -189,6 +199,17 @@ struct NotchView: View {
                 }
             }
             .islandBranch(.activity)
+
+        case .securityAlert:
+            VStack(spacing: 0) {
+                notchClearance(g)
+                if let alert = state.securityAlert {
+                    SecurityAlertIslandView(engine: state.security, alert: alert)
+                        .id(alert.id)
+                        .transition(.opacity)
+                }
+            }
+            .islandBranch(.securityAlert)
 
         case .banner:
             VStack(spacing: 0) {
@@ -256,7 +277,7 @@ struct NotchView: View {
 
     private var expandedContent: some View {
         VStack(spacing: UI.stack) {
-            if state.isDragTargeted && (settings.airDropEnabled || settings.shelfEnabled) {
+            if state.isDragTargeted && (settings.airDropEnabled || settings.shelfEnabled || settings.securityGuardEnabled) {
                 IslandDropZonesView(state: state, displayID: displayID)
             } else {
                 statusRow

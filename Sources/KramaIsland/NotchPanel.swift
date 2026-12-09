@@ -198,6 +198,7 @@ final class NotchPanel: NSPanel {
     /// Esc closes the shade or cancels Smart Window Tiling (the launcher handles its own Esc through the text field).
     override func cancelOperation(_ sender: Any?) {
         if state.isSmartTilingVisible { state.smartTiling.cancelActiveOperation() }
+        else if state.securityAlert != nil { state.security.dismissIslandAlert() }
         else if state.isShadeOpen { state.closeShade() }
         else if state.isLauncherOpen { state.closeLauncher() }
     }
@@ -450,7 +451,7 @@ final class NotchPanelManager {
         for (id, panel) in panels {
             panel.applyLayoutOrder()
             let mode = state.layout(for: id).mode
-            if mode == .expanded || mode == .volume || mode == .banner {
+            if mode == .expanded || mode == .volume || mode == .banner || mode == .securityAlert {
                 needsGuard = true
             }
         }
@@ -535,7 +536,7 @@ final class NotchPanelManager {
         // Fast nanosecond early-exit for normal mouse moves outside the top strip of every screen.
         if !dragging && !state.layout.isOpen && !state.isSmartTilingVisible && hoveredDisplayID == nil && dragApproachDisplayID == nil {
             let mode = state.layout.mode
-            if mode != .volume && mode != .banner && AppSettings.shared.displayPreference != "cursor" {
+            if mode != .volume && mode != .banner && mode != .securityAlert && AppSettings.shared.displayPreference != "cursor" {
                 let nearAnyTop = panels.values.contains { panel in
                     guard !panel.hiddenByPolicy else { return false }
                     let sf = panel.geometry.screen.frame
@@ -609,8 +610,8 @@ final class NotchPanelManager {
 
         guard driveHover, !state.layout.isOpen, !state.isSmartTilingVisible else { return }
 
-        // Instant magnetic reveal of the AirDrop | File Shelf drop zones when dragging a file near the notch.
-        if fileDragging, AppSettings.shared.airDropEnabled || AppSettings.shared.shelfEnabled {
+        // Instant magnetic reveal of the AirDrop | File Shelf | Scan File drop zones when dragging a file near the notch.
+        if fileDragging, AppSettings.shared.airDropEnabled || AppSettings.shared.shelfEnabled || AppSettings.shared.securityGuardEnabled {
             if let hit = hitDisplayID {
                 if dragApproachDisplayID != hit || !state.isDragTargeted {
                     dragApproachDisplayID = hit

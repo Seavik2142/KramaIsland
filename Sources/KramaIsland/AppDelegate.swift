@@ -31,6 +31,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mouseReleaseSoundEnabled: Bool
         let faceScanEnabled: Bool
         let faceScanAwayAutoLock: Bool
+        let securityGuardEnabled: Bool
+        let securityProtectionLevel: String
+        let securityAutoScanDownloads: Bool
+        let securityWatchPersistence: Bool
+        let securityWatchCacheDrops: Bool
+        let securityWatchIntrusion: Bool
+        let securityWatchBrowserDebug: Bool
 
         static var current: SettingsSnapshot {
             let s = AppSettings.shared
@@ -48,7 +55,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 mouseSoundEnabled: s.mouseSoundEnabled,
                 mouseReleaseSoundEnabled: s.mouseReleaseSoundEnabled,
                 faceScanEnabled: s.faceScanEnabled,
-                faceScanAwayAutoLock: s.faceScanAwayAutoLock
+                faceScanAwayAutoLock: s.faceScanAwayAutoLock,
+                securityGuardEnabled: s.securityGuardEnabled,
+                securityProtectionLevel: s.securityProtectionLevel,
+                securityAutoScanDownloads: s.securityAutoScanDownloads,
+                securityWatchPersistence: s.securityWatchPersistence,
+                securityWatchCacheDrops: s.securityWatchCacheDrops,
+                securityWatchIntrusion: s.securityWatchIntrusion,
+                securityWatchBrowserDebug: s.securityWatchBrowserDebug
             )
         }
     }
@@ -168,6 +182,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if prev?.faceScanEnabled != curr.faceScanEnabled
                 || prev?.faceScanAwayAutoLock != curr.faceScanAwayAutoLock {
                 FaceScanEngine.shared.syncAwayGuard()
+            }
+            if prev?.securityGuardEnabled != curr.securityGuardEnabled
+                || prev?.securityProtectionLevel != curr.securityProtectionLevel
+                || prev?.securityAutoScanDownloads != curr.securityAutoScanDownloads
+                || prev?.securityWatchPersistence != curr.securityWatchPersistence
+                || prev?.securityWatchCacheDrops != curr.securityWatchCacheDrops
+                || prev?.securityWatchIntrusion != curr.securityWatchIntrusion
+                || prev?.securityWatchBrowserDebug != curr.securityWatchBrowserDebug {
+                SecurityShieldEngine.shared.syncWithSettings()
             }
         }
 

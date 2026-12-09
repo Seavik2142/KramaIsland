@@ -50,6 +50,7 @@ final class IslandState: ObservableObject {
     @Published private(set) var hint: IslandHint? { didSet { refreshLayout() } }
     @Published private(set) var activity: LiveActivity? { didSet { refreshLayout() } }
     @Published private(set) var stickyActivity: LiveActivity? { didSet { refreshLayout() } }
+    @Published private(set) var securityAlert: SecurityAlert? { didSet { refreshLayout() } }
     @Published private(set) var volumeHUDVisible = false { didSet { refreshLayout() } }
     @Published private(set) var isHelloVisible = false { didSet { refreshLayout() } }
     @Published private(set) var helloNonce = 0
@@ -148,9 +149,13 @@ final class IslandState: ObservableObject {
             l.mode = isInteractiveOwner ? .shade : (ears ? .compact : .collapsed)
         } else if isFaceScanVisible {
             l.mode = .faceScan
+        } else if isDragTargeted {
+            l.mode = isInteractiveOwner ? .expanded : (ears ? .compact : .collapsed)
+        } else if securityAlert != nil {
+            l.mode = isAlertOwner ? .securityAlert : (ears ? .compact : .collapsed)
         } else if banner != nil {
             l.mode = isAlertOwner ? .banner : (ears ? .compact : .collapsed)
-        } else if isExpanded || isDragTargeted {
+        } else if isExpanded {
             l.mode = isInteractiveOwner ? .expanded : (ears ? .compact : .collapsed)
         } else if isHelloVisible {
             l.mode = .hello
@@ -180,6 +185,7 @@ final class IslandState: ObservableObject {
     let windowManager = WindowManager.shared
     let smartTiling = WindowArrangementCoordinator.shared
     let faceScan = FaceScanEngine.shared
+    let security = SecurityShieldEngine.shared
     private var reopenShadeAfterFaceScan = false
     private let battery = BatteryWatcher()
     private let bluetooth = BluetoothWatcher()
@@ -215,6 +221,8 @@ final class IslandState: ObservableObject {
         volume.start()      // CoreAudio listeners + hardware volume-key interceptor
         status.start()      // event-driven and cheap; the UI gates on the setting
         custom.start()
+        security.bindHardwareStatus(status)
+        security.start()    // native file threat scanner + persistence & intrusion monitor
     }
 
     // MARK: - Wiring
@@ -275,6 +283,16 @@ final class IslandState: ObservableObject {
         activities.$sticky
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.stickyActivity = $0 }
+            .store(in: &cancellables)
+        security.$activeAlert
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] alert in
+                guard let self else { return }
+                if alert != nil {
+                    NotificationCenter.default.post(name: .notchRecoverPanels, object: nil)
+                }
+                self.securityAlert = alert
+            }
             .store(in: &cancellables)
 
         timer.$total
@@ -571,8 +589,10 @@ final class IslandState: ObservableObject {
                : isLauncherOpen ? .launcher
                : isShadeOpen ? .shade
                : isFaceScanVisible ? .faceScan
+               : isDragTargeted ? .expanded
+               : securityAlert != nil ? .securityAlert
                : banner != nil ? .banner
-               : (isExpanded || isDragTargeted) ? .expanded
+               : isExpanded ? .expanded
                : isHelloVisible ? .hello
                : volumeHUDVisible ? .volume
                : activity != nil ? .activity
@@ -1102,6 +1122,15 @@ final class IslandState: ObservableObject {
             },
             QuickAction(id: "facescan.settings", title: "Face Scan Security Settings", symbol: "gearshape.fill", keywords: ["face", "scan", "faceid", "enroll", "privacy", "away", "lock", "settings", "security"]) {
                 SettingsWindowController.shared.show(tab: "faceScan")
+            },
+            QuickAction(id: "security.scan.file", title: "Scan File for Virus / Threats…", symbol: "doc.badge.gearshape.fill", keywords: ["security", "virus", "malware", "scan", "file", "check", "threat", "safe", "trojan"]) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { SecurityShieldEngine.shared.pickAndScanFile() }
+            },
+            QuickAction(id: "security.scan.mac", title: "Run Mac Security & Hacking Check", symbol: "checkmark.shield.fill", keywords: ["security", "hack", "hacking", "intrusion", "mac", "audit", "firewall", "ssh", "vnc", "virus", "malware", "check"]) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { SecurityShieldEngine.shared.runFullMacSecurityCheck(showResultInIsland: true) }
+            },
+            QuickAction(id: "security.settings", title: "Security Guard Settings", symbol: "shield.lefthalf.filled", keywords: ["security", "guard", "virus", "malware", "hack", "intrusion", "firewall", "settings"]) {
+                SettingsWindowController.shared.show(tab: "security")
             },
             QuickAction(id: "updates.check", title: "Check for Updates", symbol: "arrow.down.circle.fill", keywords: ["update", "upgrade", "release", "version", "new"]) {
                 if let release = Updater.shared.newer {

@@ -170,6 +170,19 @@ final class AppSettings: ObservableObject {
     @Pref("clipboardAutoClearMinutes", 0) var clipboardAutoClearMinutes: Int   // 0 = keep until shutdown
     @Pref("clearClipboardOnShutdown", true) var clearClipboardOnShutdown: Bool
 
+    // Security Guard (Settings ▸ Security — File Threat & Mac Intrusion Protection)
+    @Pref("securityGuardEnabled", true) var securityGuardEnabled: Bool
+    @Pref("securityProtectionLevel", "veryHigh") var securityProtectionLevel: String // "standard" | "high" | "veryHigh"
+    @Pref("securityAutoScanDownloads", true) var securityAutoScanDownloads: Bool
+    @Pref("securityWatchPersistence", true) var securityWatchPersistence: Bool
+    @Pref("securityWatchCacheDrops", true) var securityWatchCacheDrops: Bool
+    @Pref("securityWatchIntrusion", true) var securityWatchIntrusion: Bool
+    @Pref("securityWatchBrowserDebug", true) var securityWatchBrowserDebug: Bool
+    @Pref("securityCameraAlertEnabled", false) var securityCameraAlertEnabled: Bool
+    @Pref("securityMicrophoneAlertEnabled", false) var securityMicrophoneAlertEnabled: Bool
+    @Pref("securityAlertSoundEnabled", true) var securityAlertSoundEnabled: Bool
+    @Pref("securityBreakthroughQuiet", true) var securityBreakthroughQuiet: Bool
+
     var hiddenAppIDs: Set<String> {
         Set(hiddenApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
     }

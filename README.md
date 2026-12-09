@@ -4,7 +4,7 @@
   <p><strong>A native, 120 fps Dynamic Island for macOS — media, volume, window tiling, notifications, clipboard &amp; launcher in one seamless obsidian surface.</strong></p>
 
   <p>
-    <a href="https://github.com/Seavik2142/KramaIsland/releases"><img src="https://img.shields.io/badge/version-1.6.1-0A84FF?style=flat-square" alt="Version 1.6.1" /></a>
+    <a href="https://github.com/Seavik2142/KramaIsland/releases"><img src="https://img.shields.io/badge/version-1.6.2-0A84FF?style=flat-square" alt="Version 1.6.2" /></a>
     <img src="https://img.shields.io/badge/macOS-13.0%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+" />
     <img src="https://img.shields.io/badge/architecture-Apple%20Silicon-111827?style=flat-square" alt="Apple Silicon" />
     <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
@@ -71,7 +71,8 @@ Built from scratch in **Swift, SwiftUI, AppKit, and CoreAudio** with zero extern
 - **Calendar, Pomodoro Timer, File Shelf & Camera Mirror** — One-click Join buttons for Zoom/Meet/Teams/Webex, countdown ring in the notch ears, drag-and-drop File Shelf with AirDrop, and instant Camera Mirror check before meetings.
 - **Live Activities** — Charger plug/unplug & low-battery alerts (20/10/5%), AirPods/Bluetooth connect alerts with L/R/Case battery, active `~/Downloads` progress ring, and Shortcuts custom activities via JSON.
 
-### Privacy-First Architecture
+### Privacy-First Architecture & Very High Security Guard
+- **100% On-Device Security Guard (`Very High` Level)** — Real-time `~/Downloads` and `~/Library/Caches` malware drop watchers, native Apple `Security.framework` code-signature & fake Apple app detection (`Finder.app` / `com.apple.*` impersonators), Background Task Management (`sfltool dumpbtm`) and `LaunchAgents`/`LaunchDaemons` persistence guard, `setuid`-root privilege escalation detection, Chrome/Chromium remote-debugging port (`9222`) cookie-theft guard, active remote-control/RAT alerts (SSH, VNC, AnyDesk, TeamViewer, RustDesk), drag-to-notch **Scan File**, one-click **Stop Process** / **Move to Trash**, and a **10-point macOS Security Posture** dashboard in **Settings ▸ Security**.
 - **100% Local Processing** — No accounts, no analytics, no telemetry, no cloud backend.
 - **Privacy & Permissions Dashboard** — Split-sidebar macOS Settings with real-time permission health checks, Strict Offline Mode (disables daily GitHub release checks), notification preview redaction, clipboard auto-expiry, and one-click local data clear.
 
@@ -105,13 +106,13 @@ To build a signed `.app` bundle and distributable `.dmg`:
 
 ```bash
 scripts/signing-identity.sh   # one-time setup: creates stable "KramaIsland Developer" cert
-scripts/make-dmg.sh 1.6.1    # builds dist/KramaIsland.app and dist/KramaIsland.dmg
+scripts/make-dmg.sh 1.6.2    # builds dist/KramaIsland.app and dist/KramaIsland.dmg
 ```
 
 To publish a new release so every user automatically receives an update alert:
 
 ```bash
-scripts/release.sh 1.6.1      # builds, signs, pushes, and publishes GitHub Release with DMG
+scripts/release.sh 1.6.2      # builds, signs, pushes, and publishes GitHub Release with DMG
 ```
 
 > **Tip:** To regenerate the app icon assets from `Resources/AppIcon-artwork.jpg`:
