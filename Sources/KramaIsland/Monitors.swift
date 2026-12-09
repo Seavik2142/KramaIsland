@@ -100,9 +100,10 @@ final class BatteryWatcher {
                 kind: .battery,
                 symbol: on ? "battery.50percent" : "bolt.fill",
                 title: on ? "Low Power Mode On" : "Low Power Mode Off",
-                subtitle: now.detailText.isEmpty ? "\(now.percent)%" : "\(now.percent)% · \(now.detailText)",
+                subtitle: now.onAC ? "Power adapter connected" : "Using battery power",
                 progress: Double(now.percent) / 100.0,
-                tint: on ? UI.warning : UI.success,
+                tint: now.gaugeTint(),
+                batteryState: now.powerState,
                 duration: 3.2
             )
             onEvent?(activity, nil)
@@ -118,15 +119,15 @@ final class BatteryWatcher {
                     if s.batteryFullAlertEnabled {
                         emitFullBattery(info: now, target: fullTarget)
                     } else {
-                        emitPowerChange(info: now, target: fullTarget)
+                        emitPowerChange(info: now)
                     }
                 } else {
                     notifiedFull = false
-                    emitPowerChange(info: now, target: fullTarget)
+                    emitPowerChange(info: now)
                 }
             } else {
                 notifiedFull = false
-                emitPowerChange(info: now, target: fullTarget)
+                emitPowerChange(info: now)
             }
         }
 
@@ -165,28 +166,17 @@ final class BatteryWatcher {
         }
     }
 
-    private func emitPowerChange(info: Battery.Info, target: Int) {
+    private func emitPowerChange(info: Battery.Info) {
         let s = AppSettings.shared
-        let detail = info.detailText
-        let subtitle = detail.isEmpty ? "\(info.percent)%" : "\(info.percent)% · \(detail)"
-        let isFull = info.onAC && (info.percent >= target || info.isCharged)
-        let title: String = {
-            if info.onAC {
-                if isFull { return "Fully Charged" }
-                if info.isOptimizedHold { return "Charging On Hold" }
-                return "Charging"
-            }
-            return info.isLowPowerMode ? "Low Power Mode" : "On Battery"
-        }()
-        let tint: Color = info.isLowPowerMode ? UI.warning : (info.onAC ? UI.success : .white)
         let activity = LiveActivity(
             id: "battery.power",
             kind: .battery,
             symbol: info.onAC ? (info.isOptimizedHold ? "powerplug.fill" : "bolt.fill") : "battery.75percent",
-            title: title,
-            subtitle: subtitle,
+            title: info.powerState.rawValue,
+            subtitle: info.detailText.isEmpty ? (info.onAC ? "Adapter connected" : "Adapter disconnected") : info.detailText,
             progress: Double(info.percent) / 100.0,
-            tint: tint,
+            tint: info.gaugeTint(),
+            batteryState: info.powerState,
             duration: info.onAC ? 4.2 : 3.5
         )
         let chime: BatteryChimeKind? = (info.onAC && s.batteryChargerChimeEnabled) ? .chargerConnected : nil
@@ -196,8 +186,8 @@ final class BatteryWatcher {
     private func emitFullBattery(info: Battery.Info, target: Int) {
         let title = target >= 100 ? "Battery Full" : "Charge Target Reached"
         let subtitle = target >= 100
-            ? "100% charged — ready to unplug charger"
-            : "\(info.percent)% reached (\(target)% limit) — ready to unplug"
+            ? "Ready to unplug"
+            : "\(target)% charge target"
         let activity = LiveActivity(
             id: "battery.full",
             kind: .battery,
@@ -206,6 +196,7 @@ final class BatteryWatcher {
             subtitle: subtitle,
             progress: Double(min(info.percent, 100)) / 100.0,
             tint: UI.success,
+            batteryState: info.powerState,
             duration: 8.5
         )
         onEvent?(activity, .batteryFull)
@@ -224,8 +215,9 @@ final class BatteryWatcher {
             symbol: critical ? "battery.0percent" : "battery.25percent",
             title: title,
             subtitle: subtitle,
-            progress: Double(max(info.percent, 1)) / 100.0,
+            progress: Double(info.percent) / 100.0,
             tint: critical ? UI.danger : UI.warning,
+            batteryState: info.powerState,
             duration: critical ? 10.0 : 8.0
         )
         onEvent?(activity, critical ? .batteryCritical : .batteryLow)

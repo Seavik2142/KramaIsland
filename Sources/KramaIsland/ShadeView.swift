@@ -459,48 +459,18 @@ struct ShadeContent: View {
 
     private var shadeBatteryCard: some View {
         let info = status.battery
-        // Monochrome by default; semantic color only for critical/warning/active-charging states.
-        let statusAccent: Color = {
-            if info.percent <= 20 && !info.onAC { return UI.semanticCritical }
-            if info.isLowPowerMode || (info.percent <= 30 && !info.onAC) { return UI.semanticWarning }
-            if info.onAC && info.percent < 100 { return UI.semanticPositive }
-            return UI.trackFill
-        }()
-
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 7) {
-                Image(systemName: BatteryBadge.symbol(percent: info.percent, onAC: info.onAC, isOptimizedHold: info.isOptimizedHold))
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(statusAccent)
-                    .frame(width: 22, height: 22)
-                    .background(UI.tileFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(UI.tileStroke, lineWidth: 0.6)
-                    )
-
-                VStack(alignment: .leading, spacing: 0.5) {
-                    HStack(spacing: 4) {
-                        Text("\(info.percent)%")
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(UI.primaryText)
-                        Text(info.statusLabel)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(info.isLowPowerMode ? UI.semanticWarning : UI.secondaryText)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.88)
-                    }
-                    if !info.detailText.isEmpty {
-                        Text(info.detailText)
-                            .font(UI.metaFont)
-                            .foregroundStyle(UI.tertiaryText)
-                            .lineLimit(1)
-                            .help(info.detailText)
-                    }
-                }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 9) {
+                BatteryGauge(percent: info.percent, state: info.powerState, tint: info.gaugeTint(), width: 31)
+                Text(info.powerState.rawValue)
+                    .font(UI.controlLabel)
+                    .lineLimit(1)
 
                 Spacer(minLength: 3)
+
+                Text("\(info.percent)%")
+                    .font(UI.numeral(13))
+                    .monospacedDigit()
 
                 IconButton(
                     symbol: showBatteryDetails ? "chevron.up" : "chevron.down",
@@ -512,34 +482,22 @@ struct ShadeContent: View {
                 }
             }
 
-            TrackBar(
-                fraction: Double(min(max(info.percent, 0), 100)) / 100.0,
-                tint: statusAccent,
-                height: 2.5
-            )
-
             if showBatteryDetails {
                 VStack(alignment: .leading, spacing: 7) {
                     HairlineDivider()
-                    HStack(spacing: 6) {
+                    if !info.detailText.isEmpty {
+                        Text(info.detailText).font(UI.metaFont).foregroundStyle(UI.secondaryText)
+                    }
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 6) {
                         if let capacity = info.maxCapacityPercent {
-                            batterySpecPill(label: "Health", value: "\(capacity)%")
+                            batteryDetail(label: "Maximum capacity", value: "\(capacity)%")
                         }
                         if let cycles = info.cycleCount {
-                            batterySpecPill(label: "Cycles", value: "\(cycles)")
+                            batteryDetail(label: "Cycle count", value: "\(cycles)")
                         }
-                    }
-                    HStack(spacing: 6) {
-                        batterySpecPill(label: "Condition", value: info.condition)
-                        if let w = info.adapterWatts, w > 0 {
-                            batterySpecPill(label: "Adapter", value: "\(w)W")
-                        } else {
-                            batterySpecPill(label: "Power", value: info.onAC ? "AC" : "Battery")
-                        }
-                        batterySpecPill(
-                            label: "Mode",
-                            value: info.isLowPowerMode ? "Low Power" : (info.isOptimizedHold ? "On Hold" : "Normal")
-                        )
+                        batteryDetail(label: "Condition", value: info.condition)
+                        batteryDetail(label: "Power source", value: info.onAC ? "Power adapter" : "Battery")
+                        batteryDetail(label: "Low Power Mode", value: info.isLowPowerMode ? "On" : "Off")
                     }
                     HStack(spacing: 5) {
                         PillButton(title: "Lock", symbol: "lock.fill", small: true, help: "Lock MacBook screen") {
@@ -563,26 +521,11 @@ struct ShadeContent: View {
         .islandCard(padding: UI.cardPadding)
     }
 
-    private func batterySpecPill(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(label.uppercased())
-                .font(.system(size: 8, weight: .semibold))
-                .tracking(0.5)
-                .foregroundStyle(UI.tertiaryText)
-            Text(value)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(UI.primaryText.opacity(0.90))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+    private func batteryDetail(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(UI.metaFont).foregroundStyle(UI.secondaryText)
+            Text(value).font(UI.controlLabel)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4.5)
-        .background(UI.tileFill, in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
-                .strokeBorder(UI.tileStroke, lineWidth: 0.6)
-        )
     }
 
     @ViewBuilder

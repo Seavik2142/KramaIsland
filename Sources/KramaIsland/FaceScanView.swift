@@ -6,139 +6,97 @@ import SwiftUI
 struct FaceScanView: View {
     @ObservedObject var engine: FaceScanEngine
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         VStack(spacing: 5) {
-            HStack(spacing: 9) {
-                Image(systemName: lockSymbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(lockTint)
-                    .frame(width: 24, height: 24)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Face Scan")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.93))
-                    statusFooter
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                scanIndicator
+            FaceScanHeader(status: status, progress: visibleProgress, verified: verified) {
+                FaceScanGlyph(engine: engine, size: 29)
             }
 
+            if engine.phase == .permissionNeeded {
+                PillButton(title: "Allow camera access", small: true) {
+                    PrivacyPane.open(PrivacyPane.camera)
+                    engine.cancelScan(immediate: true)
+                }
+            }
             if engine.showTouchIDFallback {
-                Button {
+                PillButton(title: "Use Touch ID or password", symbol: "touchid", small: true) {
                     engine.authenticateWithTouchID()
-                } label: {
-                    Label("Use Touch ID or Password", systemImage: "touchid")
-                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.90))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 3)
-                        .background(Color.white.opacity(0.10), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .transition(.opacity)
-            }
-        }
-        .padding(.horizontal, 13)
-        .padding(.top, 7)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity)
-        .animation(Motion.spring, value: engine.phase)
-        .animation(.easeOut(duration: 0.22), value: engine.faceDetectedInFrame)
-    }
-
-    private var scanIndicator: some View {
-        FaceScanGlyph(engine: engine, size: 34)
-    }
-
-    private var lockSymbol: String {
-        switch engine.phase {
-        case .verified: return "lock.open.fill"
-        default: return "lock.fill"
-        }
-    }
-
-    private var lockTint: Color {
-        switch engine.phase {
-        case .verified: return Color(red: 0.34, green: 0.84, blue: 0.48)
-        case .notRecognized: return Color(red: 1.0, green: 0.36, blue: 0.32)
-        case .permissionNeeded: return .orange
-        default: return .white.opacity(0.92)
-        }
-    }
-
-    @ViewBuilder
-    private var statusFooter: some View {
-        switch engine.phase {
-        case .scanning(let text):
-            Text(text)
-                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                .foregroundStyle(engine.faceDetectedInFrame ? Color(red: 0.42, green: 0.88, blue: 1.0) : Color.white.opacity(0.72))
-                .lineLimit(1)
-
-        case .verified(let detail, let confidence):
-            HStack(spacing: 6) {
-                Text(detail)
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color(red: 0.22, green: 0.85, blue: 0.42))
-                if let pct = confidence {
-                    Text("\(pct)%")
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(red: 0.22, green: 0.85, blue: 0.42).opacity(0.92))
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1.5)
-                        .background(Color(red: 0.22, green: 0.85, blue: 0.42).opacity(0.14), in: Capsule())
                 }
             }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 3)
+        .animation(reduceMotion ? nil : Motion.quick, value: engine.showTouchIDFallback)
+    }
 
-        case .notRecognized(let detail, let lockingMac):
-            HStack(spacing: 4) {
-                Text(detail)
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color(red: 1.0, green: 0.34, blue: 0.30))
+    private var visibleProgress: Double? {
+        if case .scanning = engine.phase { return engine.scanProgress }
+        return nil
+    }
+
+    private var verified: Bool {
+        if case .verified = engine.phase { return true }
+        return false
+    }
+
+    private var status: String {
+        switch engine.phase {
+        case .scanning(let message):
+            // The engine can detect a face before it finishes verification.
+            if message == "Face Verified" { return "Checking face…" }
+            if message == "Scanning Face…" { return "Looking for your face…" }
+            return message
+        case .verified(let detail, _): return detail
+        case .notRecognized(let detail, let locking): return locking ? "Locking Mac…" : detail
+        case .multipleFaces(let count): return "\(count) faces detected"
+        case .noFace: return "No face detected"
+        case .permissionNeeded: return "Camera access needed"
+        case .idle: return "Face Scan"
+        }
+    }
+}
+
+struct FaceScanHeader<Glyph: View>: View {
+    let status: String
+    let progress: Double?
+    let verified: Bool
+    @ViewBuilder var glyph: Glyph
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 10) {
+            glyph
+            VStack(alignment: .leading, spacing: 3) {
+                Text(status)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(UI.primaryText)
                     .lineLimit(1)
-                if lockingMac {
-                    Text("Locking…")
-                        .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(0.45))
-                } else if engine.scanAttempt < FaceScanEngine.maxScanAttempts {
-                    Text("Scanning again…")
-                        .font(.system(size: 8.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(0.45))
+                    .minimumScaleFactor(0.88)
+                if let progress {
+                    GeometryReader { proxy in
+                        Capsule().fill(Color.white.opacity(0.14))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(FaceScanArtwork.scanTint)
+                                    .frame(width: proxy.size.width * min(1, max(0, progress)))
+                            }
+                    }
+                    .frame(width: 52, height: 2)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: progress)
+                    .accessibilityHidden(true)
                 }
             }
-
-        case .multipleFaces(let count):
-            Text("\(count) Faces Detected")
-                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(.orange)
-
-        case .noFace:
-            Text(engine.scanAttempt < FaceScanEngine.maxScanAttempts
-                 ? "Face Not Found (\(engine.scanAttempt)/\(FaceScanEngine.maxScanAttempts))"
-                 : "Face Not Found")
-                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                .foregroundStyle(Color.white.opacity(0.55))
-
-        case .permissionNeeded:
-            Button {
-                PrivacyPane.open(PrivacyPane.camera)
-                engine.cancelScan(immediate: true)
-            } label: {
-                Text("Allow Camera…")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.orange)
-            }
-            .buttonStyle(.plain)
-
-        case .idle:
-            EmptyView()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: verified ? "lock.open" : "lock")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(verified ? UI.success : UI.secondaryText)
+                .accessibilityHidden(true)
         }
+        .frame(height: 33)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Face Scan. " + status)
     }
-
 }
 
 // MARK: - Full-Screen MacBook Privacy Shield (Unlocked via Face Scan or Touch ID)

@@ -29,7 +29,8 @@ struct FaceScanGlyph: View {
 
     private func artwork(elapsed: TimeInterval, still: Bool = false) -> some View {
         FaceScanArtwork(phase: engine.phase, elapsed: max(0, elapsed),
-                        progress: engine.scanProgress, still: still)
+                        progress: engine.scanProgress, still: still,
+                        offset: engine.faceDetectedInFrame ? engine.faceOffset : .zero)
     }
 }
 
@@ -39,6 +40,8 @@ struct FaceScanArtwork: View {
     let elapsed: TimeInterval
     let progress: Double
     let still: Bool
+    var offset: CGSize = .zero
+    static let scanTint = Color(red: 0.47, green: 0.86, blue: 0.99)
 
     var body: some View {
         Canvas { context, size in
@@ -46,24 +49,21 @@ struct FaceScanArtwork: View {
             context.scaleBy(x: scale, y: scale)
             let stroke = StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
             let white = Color(white: 0.93)
-            let blue = Color(red: 0.55, green: 0.82, blue: 1)
+            let blue = Self.scanTint
             var frameTint = white.opacity(0.62)
             var faceOpacity = 1.0
-            var travel = 0.0
+            var scanY: CGFloat?
+            var focusInset: CGFloat = 0
             var check = 0.0
             var symbol: String?
 
             switch phase {
             case .scanning:
-                let wave = still ? 0.5 : (1 - cos(elapsed * 2 * .pi / 1.65)) / 2
-                travel = still ? 0 : sin(elapsed * 2 * .pi / 1.65) * 0.9
+                let wave = still ? 0.5 : (1 - cos(elapsed * 2 * .pi / 1.55)) / 2
+                scanY = 5 + 22 * wave
+                let acquire = still ? 1 : min(1, elapsed / 0.32)
+                focusInset = -1.4 * pow(1 - acquire, 3)
                 frameTint = blue.opacity(0.65 + 0.35 * min(1, max(0, progress)))
-                let y = 5 + 22 * wave
-                var beam = Path()
-                beam.move(to: CGPoint(x: 4, y: y))
-                beam.addLine(to: CGPoint(x: 28, y: y))
-                context.stroke(beam, with: .linearGradient(Gradient(colors: [.clear, blue.opacity(0.72), .clear]),
-                    startPoint: CGPoint(x: 4, y: y), endPoint: CGPoint(x: 28, y: y)), lineWidth: 1.25)
             case .verified:
                 let t = still ? 1 : min(1, elapsed / 0.38)
                 check = t * t * (3 - 2 * t)
@@ -90,6 +90,8 @@ struct FaceScanArtwork: View {
             corner.addQuadCurve(to: CGPoint(x: 7, y: 3), control: CGPoint(x: 3, y: 3))
             corner.addLine(to: CGPoint(x: 10, y: 3))
             var corners = context
+            corners.translateBy(x: focusInset, y: focusInset)
+            corners.scaleBy(x: (32 - 2 * focusInset) / 32, y: (32 - 2 * focusInset) / 32)
             for _ in 0..<4 {
                 corners.stroke(corner, with: .color(frameTint), style: stroke)
                 corners.translateBy(x: 32, y: 0)
@@ -101,18 +103,28 @@ struct FaceScanArtwork: View {
                              in: CGRect(x: 9, y: 10, width: 14, height: 12), style: .init())
             } else if faceOpacity > 0 {
                 var face = context
-                face.translateBy(x: travel, y: 0)
-                var features = Path()
-                for x in [10.5, 21.5] {
-                    features.move(to: CGPoint(x: x, y: 11.5))
-                    features.addLine(to: CGPoint(x: x, y: 14))
+                if scanY != nil && !still {
+                    face.translateBy(x: offset.width * 1.35, y: offset.height * 1.1)
                 }
-                features.move(to: CGPoint(x: 16.5, y: 12))
-                features.addLine(to: CGPoint(x: 16.5, y: 17))
-                features.addQuadCurve(to: CGPoint(x: 14.5, y: 18.5), control: CGPoint(x: 16.5, y: 18.5))
-                features.move(to: CGPoint(x: 11, y: 21))
-                features.addQuadCurve(to: CGPoint(x: 21, y: 21), control: CGPoint(x: 16, y: 26))
-                face.stroke(features, with: .color(white.opacity(faceOpacity)), style: stroke)
+                let outline = Self.faceOutline
+                face.fill(outline, with: .color(blue.opacity(0.09 * faceOpacity)))
+                face.stroke(outline, with: .color(white.opacity(0.83 * faceOpacity)),
+                            style: StrokeStyle(lineWidth: 1.25, lineCap: .round))
+                var contours = Path()
+                for y in [11.5, 16.0, 20.5] {
+                    contours.move(to: CGPoint(x: 6, y: y))
+                    contours.addQuadCurve(to: CGPoint(x: 26, y: y), control: CGPoint(x: 16, y: y + 4))
+                }
+                contours.move(to: CGPoint(x: 15, y: 5))
+                contours.addQuadCurve(to: CGPoint(x: 16, y: 27), control: CGPoint(x: 21, y: 16))
+                face.clip(to: outline)
+                face.stroke(contours, with: .color(white.opacity(0.38 * faceOpacity)), lineWidth: 0.9)
+                if let y = scanY {
+                    let band = CGRect(x: 5, y: y - 6, width: 22, height: 6)
+                    face.fill(Path(band), with: .linearGradient(Gradient(colors: [.clear, blue.opacity(0.66)]),
+                              startPoint: CGPoint(x: 16, y: band.minY), endPoint: CGPoint(x: 16, y: y)))
+                    face.fill(Path(CGRect(x: 5, y: y - 0.8, width: 22, height: 1.6)), with: .color(blue))
+                }
             }
 
             if check > 0 {
@@ -126,4 +138,16 @@ struct FaceScanArtwork: View {
         }
         .foregroundStyle(.white)
     }
+
+    private static let faceOutline: Path = {
+        var path = Path()
+        path.move(to: CGPoint(x: 16, y: 5.5))
+        path.addCurve(to: CGPoint(x: 24, y: 14), control1: CGPoint(x: 21, y: 5.5), control2: CGPoint(x: 24, y: 8))
+        path.addCurve(to: CGPoint(x: 16, y: 26.5), control1: CGPoint(x: 24, y: 21), control2: CGPoint(x: 19.7, y: 26.5))
+        path.addCurve(to: CGPoint(x: 8, y: 14), control1: CGPoint(x: 12.3, y: 26.5), control2: CGPoint(x: 8, y: 21))
+        path.addCurve(to: CGPoint(x: 16, y: 5.5), control1: CGPoint(x: 8, y: 8), control2: CGPoint(x: 11, y: 5.5))
+        path.closeSubpath()
+        return path
+    }()
+
 }
