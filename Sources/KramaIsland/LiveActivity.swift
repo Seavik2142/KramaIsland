@@ -138,16 +138,60 @@ struct ActivityHUD: View {
                     .interpolation(.high)
                     .frame(width: 30, height: 30)
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            } else if activity.kind == .battery {
+                Image(systemName: activity.symbol)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(activity.tint == UI.semanticPositive ? Color.black : .white)
+                    .frame(width: 38, height: 26)
+                    .background(activity.tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(alignment: .trailing) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(activity.tint.opacity(0.85))
+                            .frame(width: 2.5, height: 7)
+                            .offset(x: 3)
+                    }
             } else {
                 IconBadge(symbol: activity.symbol, tint: activity.tint, size: 30)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(activity.title).font(UI.title(12.5)).lineLimit(1)
-                if !activity.subtitle.isEmpty {
-                    Text(activity.subtitle).font(UI.body(10.5)).foregroundStyle(UI.secondaryText).lineLimit(1)
+            if activity.kind == .battery || activity.kind == .bluetooth, let p = activity.progress {
+                if activity.kind == .bluetooth {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(activity.title).font(UI.title(11.5)).lineLimit(1)
+                        Text(activity.subtitle).font(UI.body(9.5)).foregroundStyle(UI.secondaryText).lineLimit(1)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(activity.title).font(UI.title(11.5)).lineLimit(1)
+                        TrackBar(fraction: p, tint: activity.tint, height: 4).frame(width: 92)
+                    }
                 }
+                Spacer(minLength: 6)
+                if activity.kind == .bluetooth {
+                    HStack(spacing: 6) {
+                        TrackBar(fraction: p, tint: .white, height: 5).frame(width: 64)
+                        Text("\(Int((p * 100).rounded()))")
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(UI.primaryText)
+                        Text("%")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(UI.secondaryText)
+                    }
+                } else {
+                    Text("\(Int((p * 100).rounded()))%")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(activity.tint)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(activity.title).font(UI.title(12.5)).lineLimit(1)
+                    if !activity.subtitle.isEmpty {
+                        Text(activity.subtitle).font(UI.body(10.5)).foregroundStyle(UI.secondaryText).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 6)
             }
-            Spacer(minLength: 6)
             if isUpdateAlert {
                 HStack(spacing: 6) {
                     PillButton(title: "Update", symbol: "arrow.down.circle.fill", prominent: true, small: true,
@@ -158,16 +202,8 @@ struct ActivityHUD: View {
                         ActivityCenter.shared.dismiss(id: "update")
                     }
                 }
-            } else if let p = activity.progress {
-                if activity.kind == .battery {
-                    HStack(spacing: 7) {
-                        Text("\(Int((p * 100).rounded()))%")
-                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(activity.tint)
-                        TrackBar(fraction: p, tint: activity.tint, height: 6).frame(width: 62)
-                    }
-                } else if activity.kind == .volume {
+            } else if let p = activity.progress, activity.kind != .battery && activity.kind != .bluetooth {
+                if activity.kind == .volume {
                     TrackBar(fraction: p, tint: activity.tint, height: 6).frame(width: 72)
                 } else {
                     ActivityRing(progress: p, tint: activity.tint, size: 24)

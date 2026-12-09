@@ -70,10 +70,12 @@ final class AppSettings: ObservableObject {
     @Pref("accentHex", "#FFFFFF") var accentHex: String
     @Pref("translucentShade", true) var translucentShade: Bool
     @Pref("islandShadow", true) var islandShadow: Bool                     // a window's shadow under the open island
-    @Pref("islandWidth", 548.0) var islandWidth: Double                    // horizontal width of open island (360...920)
-    @Pref("islandHeight", 296.0) var islandHeight: Double                  // vertical scroll height of shade (220...860)
+    @Pref("islandWidth", Double(IslandLayout.defaultShadeWidth)) var islandWidth: Double                    // horizontal width of open island (360...920)
+    @Pref("islandHeight", Double(IslandLayout.defaultShadeHeight)) var islandHeight: Double                  // vertical scroll height of shade (220...860)
     @Pref("shadeLandscapeMigratedV1", false) var shadeLandscapeMigratedV1: Bool
     @Pref("shadeCompactProMigratedV2", false) var shadeCompactProMigratedV2: Bool
+    @Pref("shadeProfessionalLayoutMigratedV3", false) var shadeProfessionalLayoutMigratedV3: Bool
+    @Pref("compactShadeMigratedV4", false) private var compactShadeMigratedV4: Bool
     @Pref("islandCompactWidthOffset", 0.0) var islandCompactWidthOffset: Double   // extra compact/notch width (-10...160)
     @Pref("islandCompactHeightOffset", 0.0) var islandCompactHeightOffset: Double // extra compact/notch height (0...24)
     @Pref("islandDisplaySizesJSON", "") var islandDisplaySizesJSON: String        // per-display size overrides keyed by display name
@@ -90,6 +92,7 @@ final class AppSettings: ObservableObject {
     @Pref("notificationSound", false) var notificationSound: Bool
     @Pref("mutedNotificationApps", "") var mutedNotificationApps: String     // comma-separated bundleIDs/names
     @Pref("calendarEnabled", true) var calendarEnabled: Bool
+    @Pref("weatherEnabled", true) var weatherEnabled: Bool
     @Pref("timerEnabled", true) var timerEnabled: Bool
     @Pref("clipboardEnabled", true) var clipboardEnabled: Bool
     @Pref("downloadsEnabled", true) var downloadsEnabled: Bool
@@ -242,6 +245,41 @@ final class AppSettings: ObservableObject {
             if changed {
                 perDisplayIslandSizes = perDisplay
             }
+        }
+
+        if !shadeProfessionalLayoutMigratedV3 {
+            shadeProfessionalLayoutMigratedV3 = true
+            if abs(islandWidth - 548) < 1 && abs(islandHeight - 296) < 1 {
+                islandWidth = targetW
+                islandHeight = targetH
+            }
+            var perDisplay = perDisplayIslandSizes
+            var changed = false
+            for (key, profile) in perDisplay where abs(profile.width - 548) < 1 && abs(profile.height - 296) < 1 {
+                var updated = profile
+                updated.width = targetW
+                updated.height = targetH
+                perDisplay[key] = updated
+                changed = true
+            }
+            if changed { perDisplayIslandSizes = perDisplay }
+        }
+
+        if !compactShadeMigratedV4 {
+            if islandWidth == 676 && islandHeight == 400 {
+                islandWidth = targetW
+                islandHeight = targetH
+            }
+            let profiles = perDisplayIslandSizes
+            let updated = profiles.mapValues { profile -> IslandSizeProfile in
+                guard profile.width == 676 && profile.height == 400 else { return profile }
+                var compact = profile
+                compact.width = targetW
+                compact.height = targetH
+                return compact
+            }
+            if profiles != updated { perDisplayIslandSizes = updated }
+            compactShadeMigratedV4 = true
         }
     }
 

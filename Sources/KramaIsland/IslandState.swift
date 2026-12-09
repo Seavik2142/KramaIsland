@@ -21,7 +21,9 @@ struct NotificationGroup: Identifiable {
 /// Top-level sections inside the Horizontal Control Center Shade.
 enum ShadeTab: String, CaseIterable, Identifiable {
     case controls
+    case calendar
     case shelf
+    case notes
     case notifications
 
     var id: String { rawValue }
@@ -68,7 +70,7 @@ final class IslandState: ObservableObject {
     @Published private(set) var isQuiet = false { didSet { refreshLayout() } }
     @Published var showMirror = false
     @Published var showAllClipboard = false
-    @Published var shadeTab: ShadeTab = .controls
+    @Published var shadeTab: ShadeTab = AppSettings.shared.calendarEnabled ? .calendar : .controls
     /// Kept true while the user is live-previewing Dynamic Island dimensions from Settings.
     @Published var isSizePreviewActive = false
     /// True while directly dragging the Shade's corner resize handle.
@@ -178,8 +180,10 @@ final class IslandState: ObservableObject {
     let activities = ActivityCenter.shared
     let timer = TimerEngine()
     let calendar = CalendarModule()
+    let weather = WeatherModule()
     let clipboard = ClipboardHistory()
     let shelf = ShelfStore()
+    let notes = QuickNotesStore()
     let status = SystemStatus()
     let launcher = LauncherEngine()
     let caffeine = Caffeine.shared
@@ -373,6 +377,7 @@ final class IslandState: ObservableObject {
             self.clearAll()
             self.launcher.clearHistory()
             self.shelf.clear()
+            self.notes.clear()
             self.dismissedHints.removeAll()
             self.sessionDismissedHints.removeAll()
             UserDefaults.standard.removeObject(forKey: "dismissedHints")
@@ -467,6 +472,7 @@ final class IslandState: ObservableObject {
         }, off: { bluetooth.stop() })
         toggle("battery", settings.batteryAlertsEnabled, on: { battery.start() }, off: { battery.stop() })
         toggle("calendar", settings.calendarEnabled, on: { calendar.start() }, off: { calendar.stop() })
+        if !settings.weatherEnabled { weather.stop() }
         volume.syncEventTap()
         if !settings.volumeHUDEnabled { volume.dismissHUD() }
         indicatorsOn = settings.indicatorsEnabled && (status.micInUse || status.cameraInUse || status.focusName != nil)
@@ -1061,7 +1067,18 @@ final class IslandState: ObservableObject {
         isSizePreviewActive = false
         withAnimation(Motion.quick) { isShadeOpen = false }
         showMirror = false
-        shadeTab = .controls
+        shadeTab = settings.calendarEnabled ? .calendar : .controls
+    }
+
+    /// Opens a new locally persisted note directly in the island. The note is created before the
+    /// Shade animates in so keyboard focus always lands in a stable editor.
+    func createQuickNote(on displayID: CGDirectDisplayID? = nil) {
+        _ = notes.create()
+        shadeTab = .notes
+        let target = resolvedTargetDisplay(preferred: displayID)
+        if !isShadeOpen || activeDisplayID != target {
+            openShade(on: target, tab: .notes)
+        }
     }
 
     // MARK: - Launcher
@@ -1151,6 +1168,7 @@ final class IslandState: ObservableObject {
                 self?.openShade()
             },
             QuickAction(id: "pomodoro", title: "Start 25 minute Pomodoro", symbol: "timer", keywords: ["pomodoro", "focus", "timer"]) { [weak self] in self?.timer.start(minutes: 25) },
+            QuickAction(id: "quick.note", title: "New Quick Note", symbol: "note.text.badge.plus", keywords: ["note", "notes", "write", "scratch", "markdown"]) { [weak self] in self?.createQuickNote() },
             QuickAction(id: "quiet", title: "Toggle Quiet Mode", symbol: "bell.slash.fill", keywords: ["quiet", "silent", "mute", "dnd", "disturb", "hide"]) { [weak self] in self?.toggleQuiet() },
             QuickAction(id: "quiet.hour", title: "Quiet Mode for 1 Hour", symbol: "bell.slash.fill", keywords: ["quiet", "silent", "mute", "hour"]) { [weak self] in self?.settings.setQuiet(true, for: 3600) },
             QuickAction(id: "window.left", title: "Snap Window Left Half", symbol: "rectangle.lefthalf.filled", keywords: ["snap", "window", "left", "half", "split", "tile"]) { WindowManager.shared.snap(.leftHalf) },
@@ -1253,6 +1271,20 @@ final class IslandState: ObservableObject {
         calendar.seed(CalendarModule.NextEvent(
             title: "Design review", start: now.addingTimeInterval(15 * 60), end: now.addingTimeInterval(60 * 60),
             location: "Conference Room B", joinURL: URL(string: "https://meet.google.com/abc-defg-hij"), color: UI.info))
+        func demoTime(_ hour: Int, _ minute: Int) -> Date {
+            Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: now) ?? now
+        }
+        calendar.seedAgenda([
+            CalendarModule.AgendaEvent(id: "demo.review", title: "Design review", start: demoTime(9, 0),
+                                       end: demoTime(9, 45), location: "Conference Room B",
+                                       joinURL: URL(string: "https://meet.google.com/abc-defg-hij"), color: UI.info, isAllDay: false),
+            CalendarModule.AgendaEvent(id: "demo.product", title: "Product review", start: demoTime(11, 0),
+                                       end: demoTime(12, 0), location: "Zoom · Building 2, Floor 3",
+                                       joinURL: URL(string: "https://zoom.us/j/123456789"), color: UI.info, isAllDay: false),
+            CalendarModule.AgendaEvent(id: "demo.lunch", title: "Lunch with Maya", start: demoTime(13, 0),
+                                       end: demoTime(14, 0), location: "Market Street", joinURL: nil,
+                                       color: UI.semanticPositive, isAllDay: false),
+        ])
         clipboard.seed(["https://github.com/Seavik2142/KramaIsland", "swift build -c release",
                         "Ship v1.0 on Friday, demo at 3 pm"])
         timer.start(minutes: 25, alreadyElapsed: 7 * 60 + 18)

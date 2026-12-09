@@ -118,6 +118,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return true
             }
+            if code == 45 && flags.intersection(relevant) == [.maskControl, .maskAlternate] { // ⌃⌥N
+                DispatchQueue.main.async {
+                    self?.panels.ensureVisibleIfNeeded()
+                    self?.state.createQuickNote()
+                }
+                return true
+            }
             return WindowManager.shared.handleShortcut(keyCode: code, flags: flags)
         }
         installHotkey()
@@ -235,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.panels.recoverPanels(reason: "panelRecoveryNotification", forceReorder: true)
         }
 
-        // KRAMAISLAND_PREVIEW=expanded|shade|launcher|banner|activity|settings opens the island (or the
+        // KRAMAISLAND_PREVIEW=expanded|shade|calendar|launcher|banner|activity|settings opens the island (or the
         // Settings window, on the KRAMAISLAND_SETTINGS_TAB tab) for screenshots and layout work.
         // KRAMAISLAND_DEMO=1 swaps the live sources for sample data first (see IslandState.seedDemo);
         // KRAMAISLAND_QUERY pre-fills the launcher.
@@ -264,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switch preview {
                 case "expanded": self.state.setHovering(true)
                 case "shade": self.state.toggleShade()
+                case "calendar": self.state.openShade(tab: .calendar)
                 case "launcher":
                     self.state.toggleLauncher()
                     if let q = env["KRAMAISLAND_QUERY"] {
@@ -359,6 +367,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if self?.state.isLauncherOpen == true { self?.state.closeLauncher() }
                     FaceScanEngine.shared.activatePrivacyShield()
                 }
+                return
+            }
+            if event.keyCode == 45 && cleanFlags == [.control, .option] { // ⌃⌥N Quick Note
+                self?.panels.ensureVisibleIfNeeded()
+                self?.state.createQuickNote()
                 return
             }
             guard event.keyCode == code, cleanFlags == flags else { return }

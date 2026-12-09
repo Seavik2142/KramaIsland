@@ -24,6 +24,8 @@ static const char kramaisland_info_plist[] =
 "  <key>NSCalendarsFullAccessUsageDescription</key><string>KramaIsland shows your next calendar event and its meeting link in the island.</string>\n"
 "  <key>NSCameraUsageDescription</key><string>KramaIsland uses the camera on-device for Face Scan verification, Away Auto-Lock presence checks, and the quick Camera Mirror before calls.</string>\n"
 "  <key>NSMicrophoneUsageDescription</key><string>KramaIsland shows when the microphone is in use.</string>\n"
+"  <key>NSLocationWhenInUseUsageDescription</key><string>KramaIsland uses your location only when you open Local Weather to show a forecast in the island.</string>\n"
+"  <key>NSLocationUsageDescription</key><string>KramaIsland uses your location only when you open Local Weather to show a forecast in the island.</string>\n"
 "  <key>NSBluetoothAlwaysUsageDescription</key><string>KramaIsland shows when AirPods and other Bluetooth devices connect.</string>\n"
 "</dict></plist>\n";
 

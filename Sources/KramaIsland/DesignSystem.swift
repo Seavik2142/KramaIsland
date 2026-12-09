@@ -8,21 +8,21 @@ import SwiftUI
 /// horizontal Control Center, Shelf, Inbox, and Launcher share one restrained macOS language.
 enum UI {
     // MARK: - Corner Radii
-    static let cardRadius: CGFloat = 11
-    static let tileRadius: CGFloat = 8
-    static let pillRadius: CGFloat = 6.5
+    static let cardRadius: CGFloat = 14
+    static let tileRadius: CGFloat = 10
+    static let pillRadius: CGFloat = 7
 
     // MARK: - Spacing & Density
-    static let cardPadding: CGFloat = 8
-    static let stack: CGFloat = 6           // vertical spacing between grouped surfaces
-    static let columnGap: CGFloat = 6       // horizontal spacing between columns
-    static let gridGap: CGFloat = 5         // tight spacing between controls inside a shared surface
+    static let cardPadding: CGFloat = 11
+    static let stack: CGFloat = 8           // vertical spacing between grouped surfaces
+    static let columnGap: CGFloat = 10      // horizontal spacing between columns
+    static let gridGap: CGFloat = 7         // spacing between controls inside a shared surface
 
     // MARK: - Component Dimensions
     static let headerButtonSize: CGFloat = 22
     static let compactButtonSize: CGFloat = 19
-    static let toggleHeight: CGFloat = 30
-    static let presetHeight: CGFloat = 22
+    static let toggleHeight: CGFloat = 36
+    static let presetHeight: CGFloat = 26
 
     // MARK: - Icon Sizes
     static let iconSmall: CGFloat = 9.5
@@ -35,7 +35,7 @@ enum UI {
     static let cardStroke = Color.white.opacity(0.085)
     /// Crisp top-lit monochrome hairline rim matching native dark macOS glass.
     static let cardEdge = LinearGradient(
-        colors: [.white.opacity(0.14), .white.opacity(0.045)],
+        colors: [.white.opacity(0.10), .white.opacity(0.035)],
         startPoint: .top,
         endPoint: .bottom
     )
@@ -59,8 +59,8 @@ enum UI {
 
     // MARK: - Monochrome Text Hierarchy
     static let primaryText = Color.white.opacity(0.95)
-    static let secondaryText = Color.white.opacity(0.58)
-    static let tertiaryText = Color.white.opacity(0.38)
+    static let secondaryText = Color.white.opacity(0.68)
+    static let tertiaryText = Color.white.opacity(0.50)
     static let muted = Color.white.opacity(0.50)
 
     // MARK: - Minimal Semantic Status Colors
@@ -81,10 +81,10 @@ enum UI {
 
     // MARK: - Typography Scale
     static let windowTitle: Font = .system(size: 13, weight: .semibold, design: .rounded)
-    static let sectionTitle: Font = .system(size: 8.5, weight: .semibold)
-    static let controlLabel: Font = .system(size: 10.5, weight: .medium)
-    static let controlSubLabel: Font = .system(size: 9, weight: .regular)
-    static let metaFont: Font = .system(size: 9, weight: .medium)
+    static let sectionTitle: Font = .system(size: 10, weight: .semibold)
+    static let controlLabel: Font = .system(size: 11.5, weight: .medium)
+    static let controlSubLabel: Font = .system(size: 10, weight: .regular)
+    static let metaFont: Font = .system(size: 9.5, weight: .medium)
 
     static func title(_ size: CGFloat = 11.5) -> Font { .system(size: size, weight: .semibold) }
     static func body(_ size: CGFloat = 10.5) -> Font { .system(size: size, weight: .regular) }
@@ -104,8 +104,9 @@ enum UI {
 struct MonoPressableButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(configuration.isPressed ? 0.72 : 1.0)
-            .animation(UI.smoothTransition, value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .scaleEffect(configuration.isPressed && !Motion.reduce ? 0.985 : 1)
+            .animation(Motion.reduce ? .easeOut(duration: 0.10) : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 

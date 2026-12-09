@@ -374,9 +374,11 @@ final class BluetoothWatcher: NSObject {
         // Battery registry entries appear a moment after the link comes up.
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { [weak self] in
             let battery = Self.batterySummary(for: name)
+            let batteryLevel = Self.batteryLevel(for: battery)
             let activity = LiveActivity(
                 id: "bt.\(key)", kind: .bluetooth, symbol: Self.symbol(for: name),
-                title: name, subtitle: battery ?? "Connected", progress: nil, tint: UI.info, duration: 5)
+                title: name, subtitle: battery ?? "Connected", progress: batteryLevel.map { Double($0) / 100.0 },
+                tint: battery == nil ? UI.info : UI.semanticPositive, duration: 5)
             DispatchQueue.main.async {
                 self?.onEvent?(activity)
                 Feedback.tap()
@@ -426,6 +428,15 @@ final class BluetoothWatcher: NSObject {
             if let p = d["BatteryPercent"] as? Int { return "\(p)%" }
         }
         return nil
+    }
+
+    /// A glanceable AirPods level for the island pill. For stereo buds, average the two earbuds;
+    /// the full left/right/case breakdown remains available as the activity subtitle.
+    static func batteryLevel(for summary: String?) -> Int? {
+        guard let summary else { return nil }
+        let values = summary.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }.filter { (0...100).contains($0) }
+        guard !values.isEmpty else { return nil }
+        return Int((Double(values.prefix(2).reduce(0, +)) / Double(min(values.count, 2))).rounded())
     }
 
     static func symbol(for name: String) -> String {
@@ -897,9 +908,10 @@ final class VisibilityMonitor {
             forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main
         ) { [weak self] _ in self?.scheduleWakeReevaluation() })
 
-        // Gentle 1.2s background fallback poll on `.common` RunLoop mode so menu tracking never stalls it.
-        let t = Timer(timeInterval: 1.2, repeats: true) { [weak self] _ in self?.evaluate() }
-        t.tolerance = 0.25
+        // App activation, Space, wake, display, and unlock notifications drive normal refreshes.
+        // Keep a slower fallback for missed WindowServer events without repeatedly querying AX.
+        let t = Timer(timeInterval: 4.0, repeats: true) { [weak self] _ in self?.evaluate() }
+        t.tolerance = 0.75
         RunLoop.main.add(t, forMode: .common)
         timer = t
         evaluate()

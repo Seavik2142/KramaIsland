@@ -36,9 +36,8 @@ struct IslandLayout: Equatable {
 
     static let earWidth: CGFloat = 34
     static let nonNotchCompactWidth: CGFloat = 236
-    static let defaultShadeWidth: CGFloat = 548
-    static let defaultShadeHeight: CGFloat = 296
-    static let shadeWidth: CGFloat = 548
+    static let defaultShadeWidth: CGFloat = 532
+    static let defaultShadeHeight: CGFloat = 244
     static let launcherWidth: CGFloat = 540
 
     // Max heights of the open content below the notch; the black surface hugs the real content.
