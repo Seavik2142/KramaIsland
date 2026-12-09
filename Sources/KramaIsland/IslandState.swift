@@ -262,7 +262,9 @@ final class IslandState: ObservableObject {
             .store(in: &cancellables)
 
         notificationWatcher.onNotification = { [weak self] in self?.present($0) }
-        notificationWatcher.onHistory = { [weak self] in self?.loadHistory($0) }
+        notificationWatcher.onHistory = { [weak self] notes, resetDismissed in
+            self?.loadHistory(notes, resetDismissed: resetDismissed)
+        }
         notificationWatcher.shouldReplaceSystemBanner = { [weak self] in
             guard let self else { return false }
             return self.settings.notificationsEnabled
@@ -571,11 +573,36 @@ final class IslandState: ObservableObject {
         return latest
     }
 
-    private func loadHistory(_ history: [NotchNotification]) {
-        let known = Set(recent.map(\.id))
-        recent.append(contentsOf: history.filter { !known.contains($0.id) })
+    private func loadHistory(_ history: [NotchNotification], resetDismissed: Bool = false) {
+        if resetDismissed {
+            let activeIDs = Set(history.map(\.id))
+            dismissed.subtract(activeIDs)
+        }
+        // Keep live-captured AX banners from this session while reconciling SQLite history cleanly
+        // so removed/cleared macOS Notification Center alerts stay accurate and nothing duplicates.
+        let liveSessionNotes = recent.filter { $0.id.hasPrefix("live.") }
+        var merged: [NotchNotification] = history
+        for live in liveSessionNotes {
+            let alreadyPresent = merged.contains {
+                $0.id == live.id || ($0.dedupeKey == live.dedupeKey && abs($0.date.timeIntervalSince(live.date)) < 30)
+            }
+            if !alreadyPresent {
+                merged.append(live)
+            }
+        }
+        recent = merged
         trimRecent()
+        if let latest, !recent.contains(where: { $0.id == latest.id }) {
+            self.latest = visibleRecent.first
+        } else if self.latest == nil {
+            self.latest = visibleRecent.first
+        }
         refreshLayout()
+    }
+
+    func refreshNotifications(resetDismissed: Bool = false) {
+        guard settings.notificationsEnabled else { return }
+        notificationWatcher.refreshHistory(resetDismissed: resetDismissed)
     }
 
     // MARK: - Layout
@@ -870,12 +897,17 @@ final class IslandState: ObservableObject {
         if banner?.id == note.id { dismissBanner() }
     }
 
-    /// Fires a realistic sample notification right through KramaIsland's banner & shade pipeline.
+    /// Previews the most recent real macOS notification banner under the notch, or displays a
+    /// transient sample banner without polluting the real Inbox history if no real alerts exist yet.
     func sendTestNotification() {
+        if let realNote = visibleRecent.first {
+            presentBannerOnly(realNote)
+            return
+        }
         let now = Date()
         let samples: [NotchNotification] = [
             NotchNotification(
-                id: "test.\(UUID().uuidString)",
+                id: "preview.\(UUID().uuidString)",
                 bundleID: "com.apple.MobileSMS",
                 appName: "Messages",
                 title: "Security Verification",
@@ -884,7 +916,7 @@ final class IslandState: ObservableObject {
                 date: now
             ),
             NotchNotification(
-                id: "test.\(UUID().uuidString)",
+                id: "preview.\(UUID().uuidString)",
                 bundleID: "com.apple.iCal",
                 appName: "Calendar",
                 title: "Product Design Sync",
@@ -893,18 +925,34 @@ final class IslandState: ObservableObject {
                 date: now
             ),
             NotchNotification(
-                id: "test.\(UUID().uuidString)",
+                id: "preview.\(UUID().uuidString)",
                 bundleID: "com.apple.mail",
                 appName: "Mail",
                 title: "GitHub · Seavik2142/KramaIsland",
-                subtitle: "Release v1.4.0 Published",
-                body: "Your signed build and DMG are live and ready for macOS users.",
+                subtitle: "Build Ready",
+                body: "Your signed build is ready for macOS.",
                 date: now
             ),
         ]
         let sample = samples[testSampleIndex % samples.count]
         testSampleIndex += 1
-        present(sample)
+        presentBannerOnly(sample)
+    }
+
+    /// Shows a notification banner transiently under the notch without inserting synthetic previews into Inbox.
+    private func presentBannerOnly(_ note: NotchNotification) {
+        guard settings.notificationsEnabled else { return }
+        if settings.notificationSound {
+            NSSound(named: "Pop")?.play()
+        } else {
+            Feedback.tap()
+        }
+        withAnimation(Motion.spring) {
+            isShadeOpen = false
+            isLauncherOpen = false
+            banner = note
+        }
+        if isBannerHovered { bannerTimer?.cancel() } else { scheduleBannerDismiss(after: bannerDuration) }
     }
 
     func openBanner() {

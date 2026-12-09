@@ -381,19 +381,20 @@ struct NotchView: View {
         let line = hide
             ? note.headline
             : note.headline + (note.body.isEmpty ? "" : " · " + note.body)
-        return HStack(spacing: 9) {
+        return HStack(spacing: 7) {
             Image(nsImage: note.icon)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 22, height: 22)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            VStack(alignment: .leading, spacing: 1) {
+                .frame(width: 20, height: 20)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            VStack(alignment: .leading, spacing: 0.5) {
                 Text(note.sourceLabel.uppercased())
-                    .font(UI.sectionTitle)
+                    .font(.system(size: 8, weight: .semibold))
                     .tracking(0.55)
                     .foregroundStyle(UI.secondaryText)
+                    .lineLimit(1)
                 Text(line)
-                    .font(UI.body(11))
+                    .font(UI.body(10.5))
                     .foregroundStyle(UI.primaryText.opacity(0.92))
                     .lineLimit(1)
             }
@@ -401,11 +402,11 @@ struct NotchView: View {
             if !hide, settings.notificationDetectOTP, let code = note.otpCode {
                 Button { state.copyOTP(code) } label: {
                     Text(code)
-                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 9, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(UI.onActiveSurface)
-                        .padding(.horizontal, 7)
-                        .frame(height: 20)
+                        .padding(.horizontal, 6.5)
+                        .frame(height: 18)
                         .background(UI.activeSurface, in: Capsule())
                 }
                 .buttonStyle(MonoPressableButtonStyle())
@@ -415,10 +416,10 @@ struct NotchView: View {
                     .font(UI.metaFont)
                     .foregroundStyle(UI.tertiaryText)
             }
-            IconButton(symbol: "xmark", size: 19, help: "Clear") { state.clearLatest() }
+            IconButton(symbol: "xmark", size: 17, help: "Clear") { state.clearLatest() }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .background(UI.tileFill, in: RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous).strokeBorder(UI.tileStroke, lineWidth: 0.7))
         .contentShape(Rectangle())

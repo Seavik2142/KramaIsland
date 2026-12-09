@@ -315,23 +315,24 @@ struct CompactStatusPill: View {
     var emphasized: Bool = false
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3.5) {
             if let dotColor {
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 5, height: 5)
+                    .frame(width: 4.5, height: 4.5)
             }
             if let symbol {
                 Image(systemName: symbol)
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 8.5, weight: .semibold))
             }
             Text(text)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 9, weight: .semibold))
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .foregroundStyle(emphasized ? UI.primaryText : UI.secondaryText)
-        .padding(.horizontal, 7)
-        .frame(height: 20)
+        .padding(.horizontal, 6.5)
+        .frame(height: 18)
         .background(emphasized ? UI.tileActiveFill : UI.controlFill, in: Capsule())
         .overlay(
             Capsule().strokeBorder(Color.white.opacity(emphasized ? 0.16 : 0.06), lineWidth: 0.6)
@@ -571,7 +572,7 @@ struct ControlModule: View {
             action()
         } label: {
             let showTrailingDetail = status != "On" && status != "Off" && !status.isEmpty
-            HStack(spacing: 6.5) {
+            HStack(spacing: 5.5) {
                 Image(systemName: symbol)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(iconForeground)
@@ -581,15 +582,18 @@ struct ControlModule: View {
                     .font(UI.controlLabel)
                     .foregroundStyle(on ? UI.primaryText : Color.white.opacity(0.80))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.88)
+                    .layoutPriority(1)
                 Spacer(minLength: 2)
                 if showTrailingDetail {
                     Text(status)
                         .font(UI.controlSubLabel)
                         .foregroundStyle(statusForeground)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
-            .padding(.horizontal, 6.5)
+            .padding(.horizontal, 6)
             .frame(maxWidth: .infinity)
             .frame(height: UI.toggleHeight)
             .background(tileBackground, in: RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))

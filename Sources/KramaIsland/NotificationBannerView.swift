@@ -1,12 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// Flagship Dynamic Island notification banner:
-/// - Subtle app-tinted obsidian glass wash
-/// - Crisp 40×40 app icon with contextual badge (OTP / Meeting / Private)
-/// - Live relative timestamp, optional multi-alert queue chip (`+N`), and hover quick actions
-/// - One-click `Copy OTP` and `Join Meeting / Open Link` action pills
-/// - Smooth bottom auto-dismiss hairline that pauses cleanly while hovering
+/// Compact Dynamic Island notification banner:
+/// - Sleek 332 pt capsule under the notch with subtle app-tinted dark glass
+/// - Crisp 28×28 app icon with contextual micro-badge (OTP / Meeting / Private)
+/// - Live relative timestamp, optional queue chip (`+N`), and hover quick actions
+/// - Compact one-click `Copy OTP` and `Join / Open` action pills
+/// - Ultra-thin bottom auto-dismiss hairline that pauses while hovering
 struct NotificationBannerView: View {
     let note: NotchNotification
     let queueCount: Int
@@ -39,19 +39,19 @@ struct NotificationBannerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: 9) {
                 appIconBadge
 
-                VStack(alignment: .leading, spacing: 3) {
-                    // Header eyebrow row: category dot, app/web source, time, queue pill, actions
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    // Compact eyebrow row: category dot, app/web source, time, queue chip, actions
+                    HStack(spacing: 5) {
                         Circle()
                             .fill(note.category.tint)
-                            .frame(width: 5.5, height: 5.5)
+                            .frame(width: 4.5, height: 4.5)
                         Text(note.sourceLabel.uppercased())
-                            .font(UI.eyebrow)
-                            .tracking(0.6)
-                            .foregroundStyle(.white.opacity(0.68))
+                            .font(.system(size: 8, weight: .semibold))
+                            .tracking(0.55)
+                            .foregroundStyle(.white.opacity(0.64))
                             .lineLimit(1)
 
                         Spacer(minLength: 4)
@@ -59,81 +59,82 @@ struct NotificationBannerView: View {
                         if queueCount > 0 {
                             Button(action: onOpenShade) {
                                 Text("+\(queueCount)")
-                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
                                     .foregroundStyle(.white.opacity(0.92))
-                                    .padding(.horizontal, 6)
-                                    .frame(height: 18)
-                                    .background(UI.info.opacity(0.28), in: Capsule())
-                                    .overlay(Capsule().strokeBorder(UI.info.opacity(0.45), lineWidth: 0.5))
+                                    .padding(.horizontal, 5)
+                                    .frame(height: 15)
+                                    .background(UI.controlFill, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
                             }
-                            .buttonStyle(.plain)
-                            .help("\(queueCount) more notification\(queueCount == 1 ? "" : "s") — click to open Shade")
+                            .buttonStyle(MonoPressableButtonStyle())
+                            .help("\(queueCount) more notification\(queueCount == 1 ? "" : "s") — click to open Inbox")
                         }
 
                         Text(Self.relative(note.date))
-                            .font(UI.caption())
-                            .foregroundStyle(UI.secondaryText)
+                            .font(.system(size: 8.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(UI.tertiaryText)
 
                         if isHovered {
-                            IconButton(symbol: "bell.slash.fill", size: 20, help: "Mute \(note.appName) in KramaIsland", action: onMuteApp)
-                                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                            IconButton(symbol: "bell.slash.fill", size: 16, help: "Mute \(note.appName) in KramaIsland", action: onMuteApp)
+                                .transition(.opacity.combined(with: .scale(scale: 0.88)))
                         }
-                        IconButton(symbol: "xmark", size: 20, help: "Dismiss", action: onDismiss)
+                        IconButton(symbol: "xmark", size: 16, help: "Dismiss", action: onDismiss)
                     }
 
                     // Primary headline
                     Text(note.headline)
-                        .font(UI.title(13))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(UI.primaryText)
                         .lineLimit(1)
 
                     // Optional secondary subtitle
                     if showsSubtitle {
                         Text(note.subtitle)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.84))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.80))
                             .lineLimit(1)
                     }
 
-                    // Body text or privacy shield
+                    // Compact body text or privacy shield
                     if hideBody {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Image(systemName: "lock.fill")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(UI.warning)
-                            Text("Private notification preview hidden")
-                                .font(UI.body(11))
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(UI.semanticWarning)
+                            Text("Notification preview hidden")
+                                .font(.system(size: 10, weight: .regular))
                                 .foregroundStyle(UI.secondaryText)
                         }
-                        .padding(.top, 1)
                     } else if !note.body.isEmpty {
                         Text(note.body)
-                            .font(UI.body(11.5))
-                            .foregroundStyle(.white.opacity(0.70))
-                            .lineLimit(showsSubtitle ? 2 : 3)
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.68))
+                            .lineLimit(showsSubtitle ? 1 : 2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    // Contextual smart action strip (OTP quick-copy, meeting join, hover open/copy)
+                    // Contextual compact action strip (OTP quick-copy, meeting join, hover open/copy)
                     if hasActions {
                         actionBar
-                            .padding(.top, 5)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                            .padding(.top, 3)
+                            .transition(.opacity)
                     }
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 11)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 7)
 
-            // Ultra-thin countdown bar (pauses smoothly while hovered)
+            // Ultra-thin countdown bar (pauses cleanly while hovered)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color.white.opacity(0.06))
                     Rectangle()
                         .fill(
                             LinearGradient(
-                                colors: [accentTint.opacity(0.75), accentTint],
+                                colors: [accentTint.opacity(0.70), accentTint],
                                 startPoint: .leading,
                                 endPoint: .trailing
                             )
@@ -141,14 +142,14 @@ struct NotificationBannerView: View {
                         .frame(width: geo.size.width * remainingFraction)
                 }
             }
-            .frame(height: 2)
-            .padding(.horizontal, 18)
-            .padding(.bottom, 6)
-            .opacity(isHovered ? 0.35 : 0.85)
+            .frame(height: 1.5)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 4)
+            .opacity(isHovered ? 0.30 : 0.78)
         }
         .background(
             LinearGradient(
-                colors: [accentTint.opacity(0.16), Color.clear],
+                colors: [accentTint.opacity(0.11), Color.clear],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -163,7 +164,6 @@ struct NotificationBannerView: View {
         .onChange(of: note.id) { _ in startProgressBar() }
         .onChange(of: isHovered) { hovering in
             if hovering {
-                // Freeze bar at current visual height until mouse leaves
                 withAnimation(.easeOut(duration: 0.12)) {
                     remainingFraction = max(remainingFraction, 0.25)
                 }
@@ -180,74 +180,76 @@ struct NotificationBannerView: View {
             Image(nsImage: note.icon)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 40, height: 40)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                .frame(width: 28, height: 28)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .shadow(color: .black.opacity(0.30), radius: 4, y: 1.5)
 
             if let badge = cornerBadge {
                 Image(systemName: badge.symbol)
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 6.5, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 16, height: 16)
+                    .frame(width: 12, height: 12)
                     .background(badge.tint, in: Circle())
-                    .overlay(Circle().strokeBorder(Color.black, lineWidth: 1.5))
-                    .offset(x: 3, y: 3)
+                    .overlay(Circle().strokeBorder(Color.black, lineWidth: 1.2))
+                    .offset(x: 2, y: 2)
             }
         }
         .padding(.top, 1)
     }
 
     private var cornerBadge: (symbol: String, tint: Color)? {
-        if hideBody { return ("lock.fill", UI.warning) }
+        if hideBody { return ("lock.fill", UI.semanticWarning) }
         if activeOTP != nil { return ("key.fill", UI.info) }
-        if activeURL != nil && note.isMeetingLink { return ("video.fill", UI.success) }
+        if activeURL != nil && note.isMeetingLink { return ("video.fill", UI.semanticPositive) }
         return nil
     }
 
     private var actionBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if let code = activeOTP {
                 Button {
                     copiedCode = true
                     onCopyOTP(code)
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3.5) {
                         Image(systemName: copiedCode ? "checkmark" : "key.fill")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 8.5, weight: .bold))
                         Text(copiedCode ? "Copied \(code)" : "Copy \(code)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                             .monospacedDigit()
+                            .lineLimit(1)
                     }
-                    .foregroundStyle(copiedCode ? Color.black : .white)
-                    .padding(.horizontal, 9)
-                    .frame(height: 23)
-                    .background(copiedCode ? UI.success : UI.info.opacity(0.30), in: Capsule())
-                    .overlay(Capsule().strokeBorder((copiedCode ? UI.success : UI.info).opacity(0.55), lineWidth: 0.75))
+                    .foregroundStyle(copiedCode ? UI.onActiveSurface : UI.primaryText)
+                    .padding(.horizontal, 7)
+                    .frame(height: 18)
+                    .background(copiedCode ? UI.semanticPositive : UI.tileActiveFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder((copiedCode ? UI.semanticPositive : Color.white).opacity(0.28), lineWidth: 0.6))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MonoPressableButtonStyle())
             }
 
             if let url = activeURL {
                 Button { onOpenURL(url) } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3.5) {
                         Image(systemName: note.isMeetingLink ? "video.fill" : "arrow.up.right")
-                            .font(.system(size: 9.5, weight: .bold))
-                        Text(note.isMeetingLink ? "Join Meeting" : "Open Link")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 8.5, weight: .bold))
+                        Text(note.isMeetingLink ? "Join" : "Open Link")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .lineLimit(1)
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .frame(height: 23)
-                    .background((note.isMeetingLink ? UI.success : UI.info).opacity(0.28), in: Capsule())
-                    .overlay(Capsule().strokeBorder((note.isMeetingLink ? UI.success : UI.info).opacity(0.45), lineWidth: 0.75))
+                    .foregroundStyle(UI.primaryText)
+                    .padding(.horizontal, 7)
+                    .frame(height: 18)
+                    .background((note.isMeetingLink ? UI.semanticPositive.opacity(0.24) : UI.controlFill), in: Capsule())
+                    .overlay(Capsule().strokeBorder((note.isMeetingLink ? UI.semanticPositive : Color.white).opacity(0.24), lineWidth: 0.6))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MonoPressableButtonStyle())
             }
 
             if isHovered {
-                PillButton(title: "Open", symbol: "arrow.up.forward.app.fill", small: true, action: onOpen)
+                compactBannerAction(title: "Open", symbol: "arrow.up.forward.app.fill", action: onOpen)
                 if !hideBody, !note.body.isEmpty || !note.title.isEmpty {
-                    PillButton(title: copiedText ? "Copied" : "Copy", symbol: copiedText ? "checkmark" : "doc.on.doc", small: true) {
+                    compactBannerAction(title: copiedText ? "Copied" : "Copy", symbol: copiedText ? "checkmark" : "doc.on.doc") {
                         let text = [note.title, note.subtitle, note.body].filter { !$0.isEmpty }.joined(separator: "\n")
                         let pb = NSPasteboard.general
                         pb.clearContents()
@@ -262,6 +264,25 @@ struct NotificationBannerView: View {
         }
     }
 
+    private func compactBannerAction(title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 8, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 9, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(Color.white.opacity(0.86))
+            .padding(.horizontal, 6.5)
+            .frame(height: 18)
+            .background(UI.controlFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.55))
+        }
+        .buttonStyle(MonoPressableButtonStyle())
+    }
+
     private func startProgressBar() {
         copiedCode = false
         copiedText = false
@@ -274,11 +295,19 @@ struct NotificationBannerView: View {
         }
     }
 
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d"
+        return f
+    }()
+
     static func relative(_ date: Date) -> String {
         let s = max(0, Int(Date().timeIntervalSince(date)))
         if s < 60 { return "now" }
         if s < 3600 { return "\(s / 60)m" }
         if s < 86400 { return "\(s / 3600)h" }
-        return "\(s / 86400)d"
+        let days = s / 86400
+        if days < 7 { return "\(days)d" }
+        return shortDateFormatter.string(from: date)
     }
 }
