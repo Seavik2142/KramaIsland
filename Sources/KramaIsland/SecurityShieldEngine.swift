@@ -105,6 +105,7 @@ enum SecuritySeverity: String, Codable, Equatable, Comparable {
 
 enum SecurityCategory: String, Codable, Equatable {
     case fileThreat
+    case hiddenThreat
     case persistence
     case remoteAccess
     case suspiciousProcess
@@ -116,6 +117,7 @@ enum SecurityCategory: String, Codable, Equatable {
     var label: String {
         switch self {
         case .fileThreat: return "File Scan"
+        case .hiddenThreat: return "Hidden Scan"
         case .persistence: return "Persistence"
         case .remoteAccess: return "Remote Access"
         case .suspiciousProcess: return "Process Guard"
@@ -157,7 +159,7 @@ struct SecurityAlert: Identifiable, Equatable {
     }
 
     var canMoveToTrash: Bool {
-        guard (category == .fileThreat || category == .persistence || category == .suspiciousProcess || category == .privilegeRisk || category == .remoteAccess),
+        guard (category == .fileThreat || category == .hiddenThreat || category == .persistence || category == .suspiciousProcess || category == .privilegeRisk || category == .remoteAccess),
               severity >= .warning,
               let targetPath,
               FileManager.default.fileExists(atPath: targetPath) else { return false }
@@ -207,6 +209,15 @@ struct SecurityScanSummary: Equatable {
     let warningCount: Int
     let posturePassedCount: Int
     let postureTotalCount: Int
+}
+
+struct HiddenFilesScanSummary: Equatable {
+    let scannedAt: Date
+    let locationsChecked: Int
+    let itemsInspected: Int
+    let findingsCount: Int
+    let criticalCount: Int
+    let warningCount: Int
 }
 
 // MARK: - 48 kHz In-Memory Security Alert Sound (0% Idle CPU)
@@ -389,6 +400,7 @@ final class SecurityShieldEngine: ObservableObject {
     @Published private(set) var alerts: [SecurityAlert] = []
     @Published private(set) var posture: [SystemPostureItem] = []
     @Published private(set) var lastScanSummary: SecurityScanSummary?
+    @Published private(set) var lastHiddenScanSummary: HiddenFilesScanSummary?
     @Published var isAlertHovered = false {
         didSet {
             if isAlertHovered {
@@ -661,8 +673,19 @@ final class SecurityShieldEngine: ObservableObject {
             let processFindings = Self.checkSuspiciousProcesses(level: level)
             let persistenceFindings = Self.auditExistingPersistence()
             var extraFindings: [SecurityAlert] = []
+            var hiddenStats: HiddenFilesScanSummary?
             if level != .standard {
                 extraFindings += Self.auditCacheAndHiddenApps()
+                let hiddenResult = Self.auditDeepHiddenFilesAndPatchedApps()
+                extraFindings += hiddenResult.alerts
+                hiddenStats = HiddenFilesScanSummary(
+                    scannedAt: Date(),
+                    locationsChecked: hiddenResult.locationsChecked,
+                    itemsInspected: hiddenResult.itemsInspected,
+                    findingsCount: hiddenResult.alerts.count,
+                    criticalCount: hiddenResult.alerts.filter { $0.severity == .critical }.count,
+                    warningCount: hiddenResult.alerts.filter { $0.severity == .warning }.count
+                )
                 extraFindings += Self.checkBrowserDebugPorts(level: level)
                 extraFindings += Self.auditShellCronAndNetworkHijacks()
                 extraFindings += Self.auditBTMLoginItems()
@@ -693,6 +716,9 @@ final class SecurityShieldEngine: ObservableObject {
                 self.scanningLabel = ""
                 self.posture = postureItems
                 self.lastScanSummary = summary
+                if let hiddenStats {
+                    self.lastHiddenScanSummary = hiddenStats
+                }
 
                 for finding in combined {
                     self.recordAlert(finding)
@@ -746,6 +772,101 @@ final class SecurityShieldEngine: ObservableObject {
                             : Array(postureIssues.prefix(3).map { "\($0.title): \($0.statusText)" })
                     )
                     self.recordAndPresent(summaryAlert, showInIsland: true)
+                }
+            }
+        }
+    }
+
+    /// Runs a dedicated deep audit for hidden files (dot-files, macOS `UF_HIDDEN`/`chflags hidden`
+    /// items, stealth executables, patched/dylib-injected apps, PrivilegedHelperTools,
+    /// NativeMessagingHosts, Scripts/Services, and hidden `setuid`-root binaries).
+    func runDeepHiddenFilesScan(showResultInIsland: Bool = true) {
+        DispatchQueue.main.async {
+            self.isScanning = true
+            self.scanningLabel = "Deep scanning hidden files, chflags hidden items & patched apps…"
+            if showResultInIsland {
+                let progress = SecurityAlert(
+                    id: "hiddenscan.running",
+                    timestamp: Date(),
+                    severity: .info,
+                    category: .hiddenThreat,
+                    title: "Deep Hidden-File Scan",
+                    subtitle: "Inspecting dotfiles, chflags UF_HIDDEN, Caches, /Users/Shared, helpers & patched apps…",
+                    details: "",
+                    targetPath: nil,
+                    sha256: nil,
+                    sourceApp: nil,
+                    indicators: ["UF_HIDDEN & Dotfiles", "Patched Apps", "Helpers & BTM"]
+                )
+                self.presentInIsland(progress, playSound: false, autoDismissSeconds: 20)
+            }
+        }
+
+        scanQueue.async { [weak self] in
+            guard let self else { return }
+            let deep = Self.auditDeepHiddenFilesAndPatchedApps()
+            let cacheApps = Self.auditCacheAndHiddenApps()
+            let btmItems = Self.auditBTMLoginItems()
+            let combined = Self.deduplicateAlerts(deep.alerts + cacheApps + btmItems).sorted { lhs, rhs in
+                if lhs.severity != rhs.severity { return lhs.severity > rhs.severity }
+                return lhs.title < rhs.title
+            }
+            let criticalCount = combined.filter { $0.severity == .critical }.count
+            let warningCount = combined.filter { $0.severity == .warning }.count
+            let summary = HiddenFilesScanSummary(
+                scannedAt: Date(),
+                locationsChecked: deep.locationsChecked,
+                itemsInspected: deep.itemsInspected,
+                findingsCount: combined.count,
+                criticalCount: criticalCount,
+                warningCount: warningCount
+            )
+
+            DispatchQueue.main.async {
+                self.isScanning = false
+                self.scanningLabel = ""
+                self.lastHiddenScanSummary = summary
+
+                for finding in combined {
+                    self.recordAlert(finding)
+                }
+
+                guard showResultInIsland else { return }
+                if let top = combined.first(where: { $0.severity >= .warning }) {
+                    let extra = combined.filter { $0.severity >= .warning }.count - 1
+                    let display = extra > 0
+                        ? SecurityAlert(
+                            id: top.id,
+                            timestamp: top.timestamp,
+                            severity: top.severity,
+                            category: top.category,
+                            title: top.title,
+                            subtitle: "\(top.subtitle) (+\(extra) more hidden finding\(extra == 1 ? "" : "s"))",
+                            details: top.details,
+                            targetPath: top.targetPath,
+                            sha256: top.sha256,
+                            sourceApp: top.sourceApp,
+                            indicators: top.indicators,
+                            processPID: top.processPID,
+                            isAcknowledged: top.isAcknowledged
+                        )
+                        : top
+                    self.presentInIsland(display, playSound: true)
+                } else {
+                    let cleanAlert = SecurityAlert(
+                        id: "hiddenscan.clean.\(Int(Date().timeIntervalSince1970))",
+                        timestamp: Date(),
+                        severity: .safe,
+                        category: .hiddenThreat,
+                        title: "No Hidden Threats Found",
+                        subtitle: "Inspected \(deep.itemsInspected) items across \(deep.locationsChecked) stealth macOS locations",
+                        details: "Checked hidden dotfiles, chflags UF_HIDDEN files, ~/Library/Caches, ~/Library/Application Support, /Applications (self-signed & dylib-injected apps), /Users/Shared, /tmp, /Library/PrivilegedHelperTools, NativeMessagingHosts, Scripts/Services, setuid-root binaries, and BTM login items.",
+                        targetPath: nil,
+                        sha256: nil,
+                        sourceApp: nil,
+                        indicators: ["0 Hidden Malware", "\(deep.itemsInspected) Checked", "\(deep.locationsChecked) Locations"]
+                    )
+                    self.recordAndPresent(cleanAlert, showInIsland: true)
                 }
             }
         }
@@ -1553,6 +1674,16 @@ final class SecurityShieldEngine: ObservableObject {
         let state: SignatureState
         let summary: String
         let identifier: String?
+        let teamID: String?
+        let certAuthority: String?
+        var isSelfSignedNoTeam: Bool {
+            switch state {
+            case .validDeveloper:
+                return teamID == nil || teamID?.isEmpty == true
+            default:
+                return false
+            }
+        }
     }
 
     private struct AppBundleMetadata {
@@ -1615,7 +1746,7 @@ final class SecurityShieldEngine: ObservableObject {
         var staticCode: SecStaticCode?
         let createStatus = SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &staticCode)
         guard createStatus == errSecSuccess, let code = staticCode else {
-            return SignatureResult(state: .unsigned, summary: "No valid Mach-O or bundle signature container", identifier: nil)
+            return SignatureResult(state: .unsigned, summary: "No valid Mach-O or bundle signature container", identifier: nil, teamID: nil, certAuthority: nil)
         }
 
         let flags: SecCSFlags = checkAllResources
@@ -1624,24 +1755,24 @@ final class SecurityShieldEngine: ObservableObject {
         let validStatus = SecStaticCodeCheckValidity(code, flags, nil)
 
         if validStatus == errSecCSUnsigned {
-            return SignatureResult(state: .unsigned, summary: "Unsigned executable", identifier: nil)
+            return SignatureResult(state: .unsigned, summary: "Unsigned executable", identifier: nil, teamID: nil, certAuthority: nil)
         }
         if validStatus != errSecSuccess {
             let msg = (SecCopyErrorMessageString(validStatus, nil) as String?) ?? "OSStatus \(validStatus)"
-            return SignatureResult(state: .tampered(msg), summary: "Invalid signature: \(msg)", identifier: nil)
+            return SignatureResult(state: .tampered(msg), summary: "Invalid signature: \(msg)", identifier: nil, teamID: nil, certAuthority: nil)
         }
 
         var infoCF: CFDictionary?
         let infoStatus = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF)
         guard infoStatus == errSecSuccess, let info = infoCF as? [String: Any] else {
-            return SignatureResult(state: .adhoc, summary: "Valid signature (no certificate metadata)", identifier: nil)
+            return SignatureResult(state: .adhoc, summary: "Valid signature (no certificate metadata)", identifier: nil, teamID: nil, certAuthority: nil)
         }
 
         let identifier = info[kSecCodeInfoIdentifier as String] as? String
         let codeFlags = (info[kSecCodeInfoFlags as String] as? UInt32) ?? 0
         let isAdHoc = (codeFlags & 0x0002) != 0 // kSecCodeSignatureAdhoc
         if isAdHoc {
-            return SignatureResult(state: .adhoc, summary: "Ad-hoc signed (self-signed locally)", identifier: identifier)
+            return SignatureResult(state: .adhoc, summary: "Ad-hoc signed (self-signed locally)", identifier: identifier, teamID: nil, certAuthority: nil)
         }
 
         let teamID = info[kSecCodeInfoTeamIdentifier as String] as? String
@@ -1655,19 +1786,19 @@ final class SecurityShieldEngine: ObservableObject {
         }
 
         if let cn = certCommonName, cn.hasPrefix("Apple ") || cn == "Software Signing" {
-            return SignatureResult(state: .validApple, summary: "Signed by Apple (\(displayID))", identifier: identifier)
+            return SignatureResult(state: .validApple, summary: "Signed by Apple (\(displayID))", identifier: identifier, teamID: teamID, certAuthority: cn)
         }
         if let cn = certCommonName {
             let shortOrg = cn
                 .replacingOccurrences(of: "Developer ID Application: ", with: "")
                 .replacingOccurrences(of: "Apple Development: ", with: "")
-            let teamSuffix = teamID.map { " · Team \($0)" } ?? ""
-            return SignatureResult(state: .validDeveloper(shortOrg), summary: "Signed by \(shortOrg)\(teamSuffix)", identifier: identifier)
+            let teamSuffix = teamID.map { " · Team \($0)" } ?? " · No Team ID"
+            return SignatureResult(state: .validDeveloper(shortOrg), summary: "Signed by \(shortOrg)\(teamSuffix)", identifier: identifier, teamID: teamID, certAuthority: cn)
         }
         if let teamID {
-            return SignatureResult(state: .validDeveloper(teamID), summary: "Signed by Developer Team \(teamID)", identifier: identifier)
+            return SignatureResult(state: .validDeveloper(teamID), summary: "Signed by Developer Team \(teamID)", identifier: identifier, teamID: teamID, certAuthority: nil)
         }
-        return SignatureResult(state: .adhoc, summary: "Valid local signature (\(displayID))", identifier: identifier)
+        return SignatureResult(state: .adhoc, summary: "Valid local signature (\(displayID))", identifier: identifier, teamID: nil, certAuthority: nil)
     }
 
     /// Detects setuid/setgid root binaries located inside user-writable or world-writable directories
@@ -1968,6 +2099,454 @@ final class SecurityShieldEngine: ObservableObject {
             sha256: sha,
             sourceApp: meta.bundleID.isEmpty ? nil : meta.bundleID,
             indicators: Array(indicators.prefix(4))
+        )
+    }
+
+    // MARK: - Deep Audit 1B: Deep Hidden Files, UF_HIDDEN, Patched/Injected Apps & Helpers
+
+    struct DeepHiddenScanResult {
+        let alerts: [SecurityAlert]
+        let locationsChecked: Int
+        let itemsInspected: Int
+    }
+
+    private static let tccProtectedFolderNames: Set<String> = [
+        "google", "chrome", "safari", "mail", "messages", "mobilesync", "clouddocs",
+        "addressbook", "calendars", "callhistorydb", "homekit", ".trash", "trash",
+    ]
+
+    private static let safeDevHiddenDirs: Set<String> = [
+        ".git", "node_modules", ".build", ".venv", "venv", "pods", "deriveddata",
+        "dist", "build", ".next", ".gradle", ".agents", ".github", ".vscode",
+        ".claude", ".swiftpm", ".pytest_cache", ".ruff_cache", ".dart_tool",
+        ".vitepress", ".open-next", ".wrangler", ".phpunit.cache", ".cursor",
+        ".gemini", ".codex", ".junie", ".vite-hooks", ".devcontainer",
+    ]
+
+    private static let crackInjectorKeywords: [String] = [
+        "coreinject", "corepatch", "libcrack", "libpatch", "dylibinject", "inject.dylib",
+    ]
+
+    /// Comprehensive read-only sweep for hidden macOS threats:
+    /// 1. `UF_HIDDEN` (`chflags hidden`) & dot-file executables/apps in `~`, `Downloads`, `Desktop`, `Documents`, `/Users/Shared`, `/tmp`, `/var/tmp`
+    /// 2. Cracked / self-signed (no Team ID) / dylib-injected apps in `/Applications` & `~/Applications`
+    /// 3. Hidden executables & app-patcher leftovers (`CorePatch`) inside `~/Library/Caches` & `~/Library/Application Support` (TCC-safe)
+    /// 4. `/Library/PrivilegedHelperTools` & `/Library/StartupItems` root helper code signatures
+    /// 5. Browser `NativeMessagingHosts` (Chrome system & Firefox) target binary signatures
+    /// 6. Hidden/suspicious automation scripts in `~/Library/Scripts`, `~/Library/Services`, `~/Library/Folder Action Scripts`
+    /// 7. Hidden `setuid`-root escalation binaries across user-writable directories
+    static func auditDeepHiddenFilesAndPatchedApps() -> DeepHiddenScanResult {
+        var findings: [SecurityAlert] = []
+        var locationsChecked = 0
+        var itemsInspected = 0
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let ufHiddenMask: UInt32 = 0x8000 // UF_HIDDEN (chflags hidden)
+
+        func inspectHiddenExecutableFile(atPath path: String, locationLabel: String, isUFHidden: Bool) {
+            var st = stat()
+            guard lstat(path, &st) == 0 else { return }
+            let isRegular = (st.st_mode & S_IFMT) == S_IFREG
+            guard isRegular, st.st_size > 0 else { return }
+
+            // Check setuid-root first
+            if let privWarn = checkSetuidRootEscalation(atPath: path) {
+                findings.append(SecurityAlert(
+                    id: "hidden.setuid.\(path.hashValue)",
+                    timestamp: Date(),
+                    severity: .critical,
+                    category: .privilegeRisk,
+                    title: "Hidden Setuid-Root Binary: \((path as NSString).lastPathComponent)",
+                    subtitle: "Privilege escalation risk in \(locationLabel)",
+                    details: privWarn,
+                    targetPath: path,
+                    sha256: computeSHA256(at: URL(fileURLWithPath: path), maxBytes: 32 * 1024 * 1024),
+                    sourceApp: locationLabel,
+                    indicators: ["Setuid-Root", isUFHidden ? "chflags Hidden" : "Hidden Dotfile"]
+                ))
+                return
+            }
+
+            let url = URL(fileURLWithPath: path)
+            guard let header = readLeadingBytes(at: url, count: 16) else { return }
+            let magic = detectMagicType(header)
+            guard magic.isMachO || magic.isShebang else { return }
+
+            if magic.isMachO {
+                let sig = cachedVerifyCodeSignature(atPath: path, checkAllResources: false)
+                switch sig.state {
+                case .validApple:
+                    return
+                case .validDeveloper where !sig.isSelfSignedNoTeam:
+                    return
+                default:
+                    let name = url.lastPathComponent
+                    findings.append(SecurityAlert(
+                        id: "hidden.macho.\(path.hashValue)",
+                        timestamp: Date(),
+                        severity: .critical,
+                        category: .hiddenThreat,
+                        title: "Hidden Unsigned Binary: \(name)",
+                        subtitle: "\(isUFHidden ? "chflags UF_HIDDEN" : "Hidden dot-executable") inside \(locationLabel)",
+                        details: "Found an unsigned or self-signed hidden Mach-O executable:\nPath: \(path)\nSignature: \(sig.summary)",
+                        targetPath: path,
+                        sha256: computeSHA256(at: url, maxBytes: 32 * 1024 * 1024),
+                        sourceApp: locationLabel,
+                        indicators: [isUFHidden ? "chflags Hidden" : "Hidden Binary", "Unsigned / Ad-Hoc"]
+                    ))
+                }
+            } else if magic.isShebang {
+                let hits = inspectScriptHeuristics(at: url, ext: "sh")
+                let highRiskLoc = locationLabel == "/tmp" || locationLabel == "/var/tmp" || locationLabel == "/Users/Shared" || locationLabel == "Library/Caches"
+                if !hits.isEmpty || highRiskLoc || isUFHidden {
+                    let name = url.lastPathComponent
+                    findings.append(SecurityAlert(
+                        id: "hidden.script.\(path.hashValue)",
+                        timestamp: Date(),
+                        severity: (!hits.isEmpty || isUFHidden) ? .critical : .warning,
+                        category: .hiddenThreat,
+                        title: "Hidden Executable Script: \(name)",
+                        subtitle: hits.isEmpty ? "\(isUFHidden ? "chflags UF_HIDDEN" : "Hidden dot-script") in \(locationLabel)" : hits.prefix(2).joined(separator: " · "),
+                        details: "Detected a hidden shell/script file:\nPath: \(path)\(hits.isEmpty ? "" : "\nMatched rules: \(hits.joined(separator: ", "))")",
+                        targetPath: path,
+                        sha256: computeSHA256(at: url, maxBytes: 1024 * 1024),
+                        sourceApp: locationLabel,
+                        indicators: hits.isEmpty ? [isUFHidden ? "chflags Hidden" : "Hidden Script", locationLabel] : Array(hits.prefix(3))
+                    ))
+                }
+            }
+        }
+
+        // 1. Scan hidden dotfiles & UF_HIDDEN items across Home root, Downloads, Desktop, Documents, /Users/Shared, /tmp, /var/tmp
+        let stealthRoots: [(path: String, label: String, maxDepth: Int)] = [
+            (home, "Home Folder", 1),
+            ((home as NSString).appendingPathComponent("Downloads"), "~/Downloads", 2),
+            ((home as NSString).appendingPathComponent("Desktop"), "~/Desktop", 2),
+            ((home as NSString).appendingPathComponent("Documents"), "~/Documents", 1),
+            ("/Users/Shared", "/Users/Shared", 2),
+            ("/tmp", "/tmp", 1),
+            ("/var/tmp", "/var/tmp", 1),
+        ]
+
+        func walkHidden(dir: String, label: String, depth: Int, maxDepth: Int) {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return }
+            for name in names {
+                let lower = name.lowercased()
+                if name == ".DS_Store" || name == ".localized" || name == ".CFUserTextEncoding" { continue }
+                if label == "Home Folder" && (name == "Library" || name == ".Trash") { continue }
+                if label == "/Users/Shared" && name == "SC Info" { continue }
+                if tccProtectedFolderNames.contains(lower) { continue }
+
+                let fullPath = (dir as NSString).appendingPathComponent(name)
+                var st = stat()
+                guard lstat(fullPath, &st) == 0 else { continue }
+                itemsInspected += 1
+
+                let isDir = (st.st_mode & S_IFMT) == S_IFDIR
+                let isUFHidden = (st.st_flags & ufHiddenMask) != 0
+                let isDot = name.hasPrefix(".")
+
+                if isDir && lower.hasSuffix(".app") {
+                    if isUFHidden || isDot || label == "/Users/Shared" || label == "/tmp" || label == "/var/tmp" {
+                        if let alert = evaluateSuspiciousAppBundle(at: URL(fileURLWithPath: fullPath), locationLabel: label) {
+                            findings.append(alert)
+                        }
+                    }
+                    continue
+                }
+
+                if !isDir {
+                    if isUFHidden || isDot {
+                        // Skip harmless Windows/Parallels metadata files
+                        if lower == "desktop.ini" || lower == "thumbs.db" { continue }
+                        inspectHiddenExecutableFile(atPath: fullPath, locationLabel: label, isUFHidden: isUFHidden)
+                    } else if (st.st_uid == 0) && ((st.st_mode & S_ISUID) != 0) {
+                        inspectHiddenExecutableFile(atPath: fullPath, locationLabel: label, isUFHidden: false)
+                    }
+                } else if depth < maxDepth {
+                    if safeDevHiddenDirs.contains(lower) { continue }
+                    // Inside Home root, inspect inside hidden dot-dirs (depth 1) for unsigned Mach-O/setuid payloads
+                    if label == "Home Folder" && !isDot && !isUFHidden { continue }
+                    walkHidden(dir: fullPath, label: label, depth: depth + 1, maxDepth: maxDepth)
+                }
+            }
+        }
+
+        for root in stealthRoots where fm.fileExists(atPath: root.path) {
+            locationsChecked += 1
+            walkHidden(dir: root.path, label: root.label, depth: 0, maxDepth: root.maxDepth)
+        }
+
+        // 2. Scan /Applications & ~/Applications for Cracked / Self-Signed (No Team ID) / Dylib-Injected / UF_HIDDEN apps!
+        let appDirs = ["/Applications", (home as NSString).appendingPathComponent("Applications")]
+        for appDir in appDirs where fm.fileExists(atPath: appDir) {
+            locationsChecked += 1
+            guard let names = try? fm.contentsOfDirectory(atPath: appDir) else { continue }
+            for name in names where name.lowercased().hasSuffix(".app") {
+                let fullPath = (appDir as NSString).appendingPathComponent(name)
+                if fullPath == Bundle.main.bundlePath { continue }
+                itemsInspected += 1
+
+                var st = stat()
+                let isUFHidden = (lstat(fullPath, &st) == 0) && ((st.st_flags & ufHiddenMask) != 0)
+                let sig = cachedVerifyCodeSignature(atPath: fullPath, checkAllResources: false)
+
+                // Genuine Apple apps (like /Applications/Safari.app which is UF_HIDDEN cryptex stub) are always safe.
+                if case .validApple = sig.state { continue }
+
+                // Check for injected crack/patch dylibs inside Contents/MacOS & Contents/Frameworks
+                var injectedDylibs: [String] = []
+                for sub in ["Contents/MacOS", "Contents/Frameworks"] {
+                    let subDir = (fullPath as NSString).appendingPathComponent(sub)
+                    if let subItems = try? fm.contentsOfDirectory(atPath: subDir) {
+                        for item in subItems where item.lowercased().hasSuffix(".dylib") {
+                            let lowerItem = item.lowercased()
+                            if crackInjectorKeywords.contains(where: { lowerItem.contains($0) }) {
+                                injectedDylibs.append(item)
+                            }
+                        }
+                    }
+                }
+
+                if !injectedDylibs.isEmpty {
+                    findings.append(SecurityAlert(
+                        id: "hidden.patchedapp.\(name.lowercased())",
+                        timestamp: Date(),
+                        severity: .critical,
+                        category: .hiddenThreat,
+                        title: "Patched / Dylib-Injected App: \(name)",
+                        subtitle: "Contains \(injectedDylibs.first ?? "injected dylib") · \(sig.summary)",
+                        details: "Application bundle contains a known patch/crack injector library (\(injectedDylibs.joined(separator: ", "))) and is re-signed without an official vendor Apple Developer Team ID.\nPath: \(fullPath)\nSignature: \(sig.summary)\n\nCracked/patched macOS apps frequently bundle hidden info-stealers and disable macOS signature integrity. Replace with an official vendor build or remove it.",
+                        targetPath: fullPath,
+                        sha256: nil,
+                        sourceApp: sig.certAuthority ?? name,
+                        indicators: ["Dylib Injected", injectedDylibs.first ?? "CoreInject", sig.isSelfSignedNoTeam ? "Self-Signed (No Team)" : "Modified Bundle"]
+                    ))
+                    continue
+                }
+
+                if isUFHidden {
+                    findings.append(SecurityAlert(
+                        id: "hidden.ufapp.\(name.lowercased())",
+                        timestamp: Date(),
+                        severity: .critical,
+                        category: .hiddenThreat,
+                        title: "Hidden App in Applications: \(name)",
+                        subtitle: "Marked invisible via macOS chflags UF_HIDDEN",
+                        details: "Non-Apple application at \(fullPath) has the hidden file flag (UF_HIDDEN) set.\nSignature: \(sig.summary)",
+                        targetPath: fullPath,
+                        sha256: nil,
+                        sourceApp: name,
+                        indicators: ["chflags UF_HIDDEN", "Hidden App"]
+                    ))
+                    continue
+                }
+
+                switch sig.state {
+                case .tampered(let reason):
+                    findings.append(SecurityAlert(
+                        id: "hidden.tamperedapp.\(name.lowercased())",
+                        timestamp: Date(),
+                        severity: .critical,
+                        category: .hiddenThreat,
+                        title: "Tampered App Signature: \(name)",
+                        subtitle: "Code signature verification failed",
+                        details: "Installed app at \(fullPath) failed Apple signature validation (\(reason)). It may have been modified or patched.",
+                        targetPath: fullPath,
+                        sha256: nil,
+                        sourceApp: name,
+                        indicators: ["Tampered Signature", "Modified App"]
+                    ))
+                case .validDeveloper where sig.isSelfSignedNoTeam:
+                    findings.append(SecurityAlert(
+                        id: "hidden.selfsigned.\(name.lowercased())",
+                        timestamp: Date(),
+                        severity: .warning,
+                        category: .hiddenThreat,
+                        title: "Self-Signed / Unverified App: \(name)",
+                        subtitle: "Signed by '\(sig.certAuthority ?? "Unknown")' with no Apple Developer Team ID",
+                        details: "Installed app at \(fullPath) is signed with a local/unofficial certificate rather than an Apple Developer ID.\nSignature: \(sig.summary)\n\nKeep only if you intentionally built or trust this app.",
+                        targetPath: fullPath,
+                        sha256: nil,
+                        sourceApp: sig.certAuthority ?? name,
+                        indicators: ["Self-Signed Cert", "No Team ID"]
+                    ))
+                default:
+                    break
+                }
+            }
+        }
+
+        // 3. Scan ~/Library/Application Support for crack/patcher artifacts (e.g. CorePatch) & hidden dot-executables (TCC-safe)
+        let appSupportDir = (home as NSString).appendingPathComponent("Library/Application Support")
+        if fm.fileExists(atPath: appSupportDir) {
+            locationsChecked += 1
+            let knownPatcherDirs: Set<String> = ["corepatch", "coreinject", "tntpatch"]
+            if let names = try? fm.contentsOfDirectory(atPath: appSupportDir) {
+                for name in names {
+                    let lower = name.lowercased()
+                    if tccProtectedFolderNames.contains(lower) { continue }
+                    let fullPath = (appSupportDir as NSString).appendingPathComponent(name)
+                    itemsInspected += 1
+                    if knownPatcherDirs.contains(lower) {
+                        findings.append(SecurityAlert(
+                            id: "hidden.patcherdir.\(lower)",
+                            timestamp: Date(),
+                            severity: .warning,
+                            category: .hiddenThreat,
+                            title: "App Patcher Artifact: \(name)",
+                            subtitle: "Found in ~/Library/Application Support (often tied to cracked apps)",
+                            details: "Detected app-patcher support directory:\nPath: \(fullPath)\n\nCrack patchers alter app binaries/keychains and are a leading vector for macOS info-stealer infections.",
+                            targetPath: fullPath,
+                            sha256: nil,
+                            sourceApp: name,
+                            indicators: ["Crack Patcher", "Application Support"]
+                        ))
+                    } else if name.hasPrefix(".") && name != ".DS_Store" {
+                        inspectHiddenExecutableFile(atPath: fullPath, locationLabel: "Application Support", isUFHidden: false)
+                    }
+                }
+            }
+        }
+
+        // 4. Scan /Library/PrivilegedHelperTools & /Library/StartupItems (root persistence helpers)
+        let privHelperDir = "/Library/PrivilegedHelperTools"
+        if fm.fileExists(atPath: privHelperDir) {
+            locationsChecked += 1
+            if let names = try? fm.contentsOfDirectory(atPath: privHelperDir) {
+                for name in names where name != ".DS_Store" {
+                    let fullPath = (privHelperDir as NSString).appendingPathComponent(name)
+                    itemsInspected += 1
+                    let sig = cachedVerifyCodeSignature(atPath: fullPath, checkAllResources: false)
+                    switch sig.state {
+                    case .unsigned, .adhoc, .tampered:
+                        findings.append(SecurityAlert(
+                            id: "hidden.privhelper.\(name)",
+                            timestamp: Date(),
+                            severity: .critical,
+                            category: .privilegeRisk,
+                            title: "Unsigned Root Helper: \(name)",
+                            subtitle: "Unverified binary inside /Library/PrivilegedHelperTools",
+                            details: "A privileged root helper binary failed signature verification:\nPath: \(fullPath)\nSignature: \(sig.summary)",
+                            targetPath: fullPath,
+                            sha256: computeSHA256(at: URL(fileURLWithPath: fullPath), maxBytes: 32 * 1024 * 1024),
+                            sourceApp: name,
+                            indicators: ["Root Helper", "Unsigned / Tampered"]
+                        ))
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+
+        let startupDir = "/Library/StartupItems"
+        if fm.fileExists(atPath: startupDir) {
+            locationsChecked += 1
+            if let names = try? fm.contentsOfDirectory(atPath: startupDir) {
+                for name in names where name != ".DS_Store" {
+                    let fullPath = (startupDir as NSString).appendingPathComponent(name)
+                    itemsInspected += 1
+                    findings.append(SecurityAlert(
+                        id: "hidden.startupitem.\(name)",
+                        timestamp: Date(),
+                        severity: .warning,
+                        category: .persistence,
+                        title: "Legacy StartupItem Found: \(name)",
+                        subtitle: "Deprecated root boot hook in /Library/StartupItems",
+                        details: "Path: \(fullPath)\nModern macOS apps should not install legacy StartupItems.",
+                        targetPath: fullPath,
+                        sha256: nil,
+                        sourceApp: name,
+                        indicators: ["Legacy StartupItem", "Root Boot Hook"]
+                    ))
+                }
+            }
+        }
+
+        // 5. Scan Browser NativeMessagingHosts (system Chrome & Firefox — zero TCC prompt)
+        let nmhDirs = [
+            "/Library/Google/Chrome/NativeMessagingHosts",
+            "/Library/Application Support/Mozilla/NativeMessagingHosts",
+            (home as NSString).appendingPathComponent("Library/Application Support/Mozilla/NativeMessagingHosts"),
+        ]
+        for dir in nmhDirs where fm.fileExists(atPath: dir) {
+            locationsChecked += 1
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for name in names where name.hasSuffix(".json") && name != "com.apple.passwordmanager.json" {
+                let fullPath = (dir as NSString).appendingPathComponent(name)
+                itemsInspected += 1
+                guard let data = fm.contents(atPath: fullPath),
+                      let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let hostPath = json["path"] as? String else { continue }
+                let riskyPath = hostPath.contains("/Library/Caches/") || hostPath.hasPrefix("/tmp/") || hostPath.contains("/.")
+                let sig = fm.fileExists(atPath: hostPath) ? cachedVerifyCodeSignature(atPath: hostPath, checkAllResources: false) : nil
+                let badSig: Bool = {
+                    guard let sig else { return false }
+                    switch sig.state {
+                    case .unsigned, .adhoc, .tampered: return true
+                    default: return false
+                    }
+                }()
+                if riskyPath || badSig {
+                    findings.append(SecurityAlert(
+                        id: "hidden.nmh.\(name)",
+                        timestamp: Date(),
+                        severity: .critical,
+                        category: .sessionHijack,
+                        title: "Suspicious Browser Native Host: \(name)",
+                        subtitle: "Browser bridge points to \(riskyPath ? "stealth path" : "unsigned binary")",
+                        details: "Manifest: \(fullPath)\nTarget Binary: \(hostPath)\nSignature: \(sig?.summary ?? "Missing")",
+                        targetPath: fullPath,
+                        sha256: nil,
+                        sourceApp: "NativeMessaging",
+                        indicators: ["Browser Native Host", badSig ? "Unsigned Target" : "Stealth Path"]
+                    ))
+                }
+            }
+        }
+
+        // 6. Scan User Automation & Hidden Scripts (~/Library/Scripts, Services, Folder Action Scripts)
+        let scriptDirs = [
+            ((home as NSString).appendingPathComponent("Library/Scripts"), "Library/Scripts"),
+            ((home as NSString).appendingPathComponent("Library/Services"), "Library/Services"),
+            ((home as NSString).appendingPathComponent("Library/Folder Action Scripts"), "Folder Action Scripts"),
+        ]
+        for (dir, label) in scriptDirs where fm.fileExists(atPath: dir) {
+            locationsChecked += 1
+            guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for name in names where name != ".DS_Store" && name != ".localized" {
+                let fullPath = (dir as NSString).appendingPathComponent(name)
+                itemsInspected += 1
+                var st = stat()
+                guard lstat(fullPath, &st) == 0 else { continue }
+                let isUFHidden = (st.st_flags & ufHiddenMask) != 0
+                let isReg = (st.st_mode & S_IFMT) == S_IFREG
+                if isReg {
+                    let hits = inspectScriptHeuristics(at: URL(fileURLWithPath: fullPath), ext: (name as NSString).pathExtension.lowercased())
+                    if !hits.isEmpty || isUFHidden || name.hasPrefix(".") {
+                        findings.append(SecurityAlert(
+                            id: "hidden.userscript.\(fullPath.hashValue)",
+                            timestamp: Date(),
+                            severity: !hits.isEmpty ? .critical : .warning,
+                            category: .hiddenThreat,
+                            title: "Suspicious User Script: \(name)",
+                            subtitle: hits.isEmpty ? "Hidden script in \(label)" : hits.prefix(2).joined(separator: " · "),
+                            details: "Path: \(fullPath)\(hits.isEmpty ? "" : "\nMatched rules: \(hits.joined(separator: ", "))")",
+                            targetPath: fullPath,
+                            sha256: computeSHA256(at: URL(fileURLWithPath: fullPath), maxBytes: 1024 * 1024),
+                            sourceApp: label,
+                            indicators: hits.isEmpty ? ["Hidden Script", label] : Array(hits.prefix(3))
+                        ))
+                    }
+                }
+            }
+        }
+
+        return DeepHiddenScanResult(
+            alerts: findings,
+            locationsChecked: locationsChecked,
+            itemsInspected: itemsInspected
         )
     }
 

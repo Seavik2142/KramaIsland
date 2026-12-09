@@ -1129,6 +1129,9 @@ final class IslandState: ObservableObject {
             QuickAction(id: "security.scan.mac", title: "Run Mac Security & Hacking Check", symbol: "checkmark.shield.fill", keywords: ["security", "hack", "hacking", "intrusion", "mac", "audit", "firewall", "ssh", "vnc", "virus", "malware", "check"]) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { SecurityShieldEngine.shared.runFullMacSecurityCheck(showResultInIsland: true) }
             },
+            QuickAction(id: "security.scan.hidden", title: "Deep Scan Hidden Files & Patched Apps", symbol: "eye.slash.fill", keywords: ["security", "hidden", "files", "dotfiles", "chflags", "malware", "crack", "patched", "dylib", "inject", "scan", "deep"]) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { SecurityShieldEngine.shared.runDeepHiddenFilesScan(showResultInIsland: true) }
+            },
             QuickAction(id: "security.settings", title: "Security Guard Settings", symbol: "shield.lefthalf.filled", keywords: ["security", "guard", "virus", "malware", "hack", "intrusion", "firewall", "settings"]) {
                 SettingsWindowController.shared.show(tab: "security")
             },

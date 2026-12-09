@@ -144,6 +144,7 @@ final class MenuBarController: NSObject {
     @objc private func activatePrivacyShield() { FaceScanEngine.shared.activatePrivacyShield() }
     @objc private func scanFileSecurity() { SecurityShieldEngine.shared.pickAndScanFile() }
     @objc private func runMacSecurityCheck() { SecurityShieldEngine.shared.runFullMacSecurityCheck(showResultInIsland: true) }
+    @objc private func runHiddenFilesScan() { SecurityShieldEngine.shared.runDeepHiddenFilesScan(showResultInIsland: true) }
     @objc private func setSecurityLevel(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String else { return }
         AppSettings.shared.securityProtectionLevel = raw
@@ -191,6 +192,7 @@ final class MenuBarController: NSObject {
         sub.delegate = self
         sub.addItem(withTitle: "Scan File for Threats…", action: #selector(scanFileSecurity), keyEquivalent: "").target = self
         sub.addItem(withTitle: "Run Deep Mac Security & Malware Check", action: #selector(runMacSecurityCheck), keyEquivalent: "").target = self
+        sub.addItem(withTitle: "Deep Scan Hidden Files & Patched Apps", action: #selector(runHiddenFilesScan), keyEquivalent: "").target = self
         sub.addItem(.separator())
         let hdr = NSMenuItem(title: "Protection Level", action: nil, keyEquivalent: "")
         hdr.isEnabled = false
