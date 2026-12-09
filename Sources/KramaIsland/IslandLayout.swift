@@ -42,9 +42,9 @@ struct IslandLayout: Equatable {
     static let launcherWidth: CGFloat = 540
 
     // Max heights of the open content below the notch; the black surface hugs the real content.
-    static let activityMaxHeight: CGFloat = 70
+    static let activityMaxHeight: CGFloat = 68
     static let expandedMaxHeight: CGFloat = 400
-    static let bannerMaxHeight: CGFloat = 120
+    static let bannerMaxHeight: CGFloat = 88
     static let shadeMaxHeight: CGFloat = 760
     static let launcherMaxHeight: CGFloat = 520
 
@@ -78,7 +78,7 @@ struct IslandLayout: Equatable {
     var shoulderRadius: CGFloat {
         switch mode {
         case .collapsed, .compact: return 6
-        case .volume, .activity: return 8
+        case .volume, .activity, .banner: return 8
         case .hello, .faceScan: return 11
         default: return 10
         }
@@ -89,9 +89,10 @@ struct IslandLayout: Equatable {
         case .collapsed, .compact: return compactHeightOffset > 6 ? 15 : 11
         case .hello: return 30
         case .faceScan: return 34
-        case .volume: return 22
-        case .activity: return 20
-        case .securityAlert: return 22
+        case .volume: return 20
+        case .activity: return 18
+        case .banner: return 18
+        case .securityAlert: return 20
         case .smartTiling: return 22
         default: return 22
         }
@@ -129,7 +130,7 @@ struct IslandLayout: Equatable {
         case .securityAlert:
             return min(maxScreenBody, max(w + 236, 444))
         case .banner:
-            return compactOpen
+            return min(maxScreenBody, max(w + 128, 332))
         case .expanded:
             return min(maxScreenBody, showsMedia ? 412 : 368)
         case .smartTiling:

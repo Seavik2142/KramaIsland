@@ -550,7 +550,7 @@ struct SettingsView: View {
         let axOK = perms[.accessibility]?.isGranted ?? false
         let (engineLabel, engineTint, engineDetail): (String, Color, String) = {
             switch (fdaOK, axOK) {
-            case (true, true):  return ("Full + Live", .green, "Live banners and 24-hour Notification Center history active")
+            case (true, true):  return ("Full + Live", .green, "Live banners and real macOS Notification Center history active")
             case (true, false): return ("Full History", .green, "Notification Center active · grant Accessibility for instant banners")
             case (false, true): return ("Live Active", .blue, "Capturing live banners · add Full Disk Access for history")
             case (false, false): return ("Setup Needed", .orange, "Grant Accessibility or Full Disk Access in Privacy to mirror alerts")
@@ -566,11 +566,11 @@ struct SettingsView: View {
                 HStack(spacing: 10) {
                     if settings.notificationsEnabled {
                         statusIndicator(engineLabel, tint: engineTint)
-                        Button("Test") {
+                        Button("Preview") {
                             IslandState.shared?.sendTestNotification()
                         }
                         .controlSize(.small)
-                        .help("Send a sample notification banner under the notch")
+                        .help("Preview your latest notification banner under the notch")
                     }
                     Toggle("", isOn: $settings.notificationsEnabled)
                         .labelsHidden()

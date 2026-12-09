@@ -421,12 +421,12 @@ struct ShelfStrip: View {
         VStack(alignment: .leading, spacing: 10) {
             Eyebrow(
                 symbol: settings.airDropEnabled ? "dot.radiowaves.left.and.right" : "tray.full.fill",
-                settings.airDropEnabled ? "AirDrop & Shelf" : "Shelf",
+                settings.airDropEnabled ? "File Shelf" : "Shelf",
                 count: shelf.items.isEmpty ? nil : shelf.items.count
             ) {
                 if settings.airDropEnabled {
                     if !shelf.items.isEmpty {
-                        PillButton(title: "AirDrop All", symbol: "dot.radiowaves.left.and.right", prominent: true, small: true,
+                        PillButton(title: "AirDrop", symbol: "dot.radiowaves.left.and.right", prominent: true, small: true,
                                    help: "AirDrop all parked files immediately") {
                             let files = shelf.items
                             onCloseShade()
@@ -435,7 +435,7 @@ struct ShelfStrip: View {
                             }
                         }
                     } else {
-                        PillButton(title: "Send Files…", symbol: "dot.radiowaves.left.and.right", small: true,
+                        PillButton(title: "Send…", symbol: "dot.radiowaves.left.and.right", small: true,
                                    help: "Pick files or folders to AirDrop immediately") {
                             onCloseShade()
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
@@ -443,13 +443,13 @@ struct ShelfStrip: View {
                             }
                         }
                     }
-                    IconButton(symbol: "antenna.radiowaves.left.and.right", size: 22, help: "Open AirDrop in Finder") {
+                    IconButton(symbol: "antenna.radiowaves.left.and.right", size: UI.compactButtonSize, help: "Open AirDrop in Finder") {
                         onCloseShade()
                         AirDropManager.shared.openAirDropWindow()
                     }
                 }
                 if !shelf.items.isEmpty {
-                    IconButton(symbol: "xmark", size: 22, help: "Clear parked files") { shelf.clear() }
+                    IconButton(symbol: "xmark", size: UI.compactButtonSize, help: "Clear parked files") { shelf.clear() }
                 }
             }
 

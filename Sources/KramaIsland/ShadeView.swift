@@ -16,6 +16,7 @@ struct ShadeContent: View {
     @ObservedObject var calendar: CalendarModule
     @ObservedObject var faceScan: FaceScanEngine
     @ObservedObject var status: SystemStatus
+    @ObservedObject var notificationWatcher: NotificationWatcher
     @ObservedObject private var brightness = DisplayBrightnessController.shared
     @ObservedObject private var keyboardLight = KeyboardBacklightController.shared
     @ObservedObject private var bluetooth = BluetoothControlManager.shared
@@ -40,6 +41,7 @@ struct ShadeContent: View {
         self.calendar = state.calendar
         self.faceScan = state.faceScan
         self.status = state.status
+        self.notificationWatcher = state.notificationWatcher
     }
 
     private var isPrivateLocked: Bool {
@@ -114,7 +116,13 @@ struct ShadeContent: View {
             bluetooth.refresh()
             state.volume.refreshAudioDevices()
             quickFiles.refresh()
+            if effectiveTab == .notifications { state.refreshNotifications() }
             if showMoreControls { networkVPN.startLive() }
+        }
+        .onChange(of: state.shadeTab) { tab in
+            if tab == .notifications {
+                state.refreshNotifications()
+            }
         }
         .onChange(of: showMoreControls) { expanded in
             if expanded {
@@ -409,7 +417,7 @@ struct ShadeContent: View {
                     QuickAppsLauncherStrip(state: state)
                     if showClips {
                         if isPrivateLocked {
-                            facePrivacyGateCard
+                            facePrivacyGateCard(compact: true)
                         } else {
                             clipboardSection
                         }
@@ -426,7 +434,7 @@ struct ShadeContent: View {
                 QuickFilesCard(store: quickFiles, shelf: shelf) { state.closeShade() }
                 if showClips {
                     if isPrivateLocked {
-                        facePrivacyGateCard
+                        facePrivacyGateCard(compact: false)
                     } else {
                         clipboardSection
                     }
@@ -440,11 +448,11 @@ struct ShadeContent: View {
     @ViewBuilder
     private func notificationsWorkspace(isHorizontal: Bool) -> some View {
         if isPrivateLocked {
-            facePrivacyGateCard
+            facePrivacyGateCard(compact: !isHorizontal)
         } else if state.hasNotifications {
             NotificationHubSection(state: state, isHorizontal: isHorizontal)
         } else {
-            empty
+            notificationsEmptyCard
         }
     }
 
@@ -482,6 +490,7 @@ struct ShadeContent: View {
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(info.isLowPowerMode ? UI.semanticWarning : UI.secondaryText)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.88)
                     }
                     if !info.detailText.isEmpty {
                         Text(info.detailText)
@@ -500,6 +509,8 @@ struct ShadeContent: View {
                             .font(.system(size: 9, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(maxCap < 80 ? UI.semanticWarning : UI.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.88)
                     }
                     if let cyc = info.cycleCount {
                         Text("\(cyc) cycles")
@@ -550,7 +561,7 @@ struct ShadeContent: View {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { QuickSystem.sleepMac() }
                         }
                         Spacer(minLength: 4)
-                        PillButton(title: "Battery Settings", symbol: "gearshape", small: true, help: "Open macOS Battery Settings") {
+                        PillButton(title: "Settings", symbol: "gearshape", small: true, help: "Open macOS Battery Settings") {
                             PrivacyPane.open(PrivacyPane.battery)
                         }
                     }
@@ -572,6 +583,7 @@ struct ShadeContent: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(UI.primaryText.opacity(0.90))
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 7)
@@ -583,40 +595,84 @@ struct ShadeContent: View {
         )
     }
 
-    private var facePrivacyGateCard: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "faceid")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(UI.primaryText)
-                .frame(width: 32, height: 32)
-                .background(UI.controlFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            VStack(alignment: .leading, spacing: 1.5) {
-                Text("Private Content Locked")
-                    .font(UI.title(12))
-                Text("Clipboard & notifications hidden until Face Scan verifies")
-                    .font(UI.body(10.5))
-                    .foregroundStyle(UI.secondaryText)
-                    .lineLimit(2)
+    @ViewBuilder
+    private func facePrivacyGateCard(compact: Bool) -> some View {
+        if compact {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Image(systemName: "faceid")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(UI.primaryText)
+                        .frame(width: 24, height: 24)
+                        .background(UI.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Privacy Locked")
+                            .font(UI.title(11))
+                            .lineLimit(1)
+                        Text("Verify Face Scan to view private items")
+                            .font(UI.body(9.5))
+                            .foregroundStyle(UI.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.88)
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 5) {
+                    PillButton(
+                        title: "Scan Face",
+                        symbol: "faceid",
+                        prominent: true,
+                        small: true,
+                        help: "Verify your face to unlock Clipboard & Notifications"
+                    ) {
+                        state.triggerFaceScan(reason: .unlockPrivacy)
+                    }
+                    if settings.faceScanTouchIDFallback {
+                        PillButton(title: "Touch ID", symbol: "touchid", small: true, help: "Unlock with Touch ID") {
+                            faceScan.authenticateWithTouchID(reason: "Unlock KramaIsland Shade Privacy")
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
             }
-            Spacer(minLength: 4)
-            HStack(spacing: 5) {
-                if settings.faceScanTouchIDFallback {
-                    IconButton(symbol: "touchid", size: 24, help: "Unlock with Touch ID") {
-                        faceScan.authenticateWithTouchID(reason: "Unlock KramaIsland Shade Privacy")
+            .islandCard(padding: UI.cardPadding)
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: "faceid")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(UI.primaryText)
+                    .frame(width: 26, height: 26)
+                    .background(UI.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Private Content Locked")
+                        .font(UI.title(11))
+                        .lineLimit(1)
+                    Text("Verify Face Scan to view Clipboard & Notifications")
+                        .font(UI.body(9.5))
+                        .foregroundStyle(UI.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+                }
+                Spacer(minLength: 4)
+                HStack(spacing: 5) {
+                    if settings.faceScanTouchIDFallback {
+                        IconButton(symbol: "touchid", size: 22, help: "Unlock with Touch ID") {
+                            faceScan.authenticateWithTouchID(reason: "Unlock KramaIsland Shade Privacy")
+                        }
+                    }
+                    PillButton(
+                        title: "Scan Face",
+                        symbol: "faceid",
+                        prominent: true,
+                        small: true,
+                        help: "Verify your face to unlock Clipboard & Notifications"
+                    ) {
+                        state.triggerFaceScan(reason: .unlockPrivacy)
                     }
                 }
-                PillButton(
-                    title: "Scan Face",
-                    symbol: "faceid",
-                    prominent: true,
-                    small: true,
-                    help: "Verify your face to unlock Clipboard & Notifications"
-                ) {
-                    state.triggerFaceScan(reason: .unlockPrivacy)
-                }
             }
+            .islandCard(padding: 7)
         }
-        .islandCard(padding: UI.cardPadding)
     }
 
     /// Subtle bottom-right drag grip for direct horizontal & vertical resizing of the Dynamic Island.
@@ -679,7 +735,7 @@ struct ShadeContent: View {
                         .help("Clears automatically when your Mac shuts down or restarts")
                 }
                 if clipboard.items.count > 5 {
-                    PillButton(title: state.showAllClipboard ? "Less" : "All \(clipboard.items.count)", small: true) {
+                    PillButton(title: state.showAllClipboard ? "Less" : "More", small: true, help: state.showAllClipboard ? "Show fewer clipboard items" : "Show all \(clipboard.items.count) clipboard items") {
                         withAnimation(transitionAnimation) { state.showAllClipboard.toggle() }
                     }
                 }
@@ -724,16 +780,68 @@ struct ShadeContent: View {
         .islandCard(padding: UI.cardPadding)
     }
 
-    private var empty: some View {
-        HStack(spacing: 10) {
-            IconBadge(symbol: "bell.slash.fill", tint: UI.secondaryText, size: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("No notifications").font(UI.title(12))
-                Text("You're all caught up").font(UI.body(10.5)).foregroundStyle(UI.secondaryText)
+    private var notificationsEmptyCard: some View {
+        let engine = notificationWatcher.engineStatus
+        let symbol: String = {
+            switch engine {
+            case .needsPermission: return "bell.badge.slash.fill"
+            case .liveOnly: return "bell.badge.fill"
+            case .fullAndLive, .fullOnly: return "bell.slash.fill"
             }
-            Spacer()
+        }()
+        let title: String = {
+            switch engine {
+            case .needsPermission: return "Enable Notification Sync"
+            case .liveOnly: return "Listening for live alerts"
+            case .fullAndLive, .fullOnly: return "No notifications"
+            }
+        }()
+        let subtitle: String = {
+            switch engine {
+            case .needsPermission: return "Allow Full Disk Access to mirror macOS Notification Center"
+            case .liveOnly: return "Live banners active · allow Full Disk Access for history"
+            case .fullAndLive, .fullOnly: return "Synced with macOS Notification Center"
+            }
+        }()
+
+        return HStack(spacing: 8) {
+            IconBadge(
+                symbol: symbol,
+                tint: engine == .needsPermission ? UI.semanticWarning : UI.secondaryText,
+                size: 24
+            )
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(UI.title(11))
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(UI.body(9.5))
+                    .foregroundStyle(UI.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+            }
+            Spacer(minLength: 4)
+            if engine == .needsPermission || engine == .liveOnly {
+                PillButton(
+                    title: engine == .needsPermission ? "Allow" : "History",
+                    symbol: "lock.open.fill",
+                    prominent: engine == .needsPermission,
+                    small: true,
+                    help: "Open Full Disk Access in System Settings"
+                ) {
+                    PrivacyPane.open(PrivacyPane.fullDiskAccess)
+                }
+            }
+            IconButton(
+                symbol: "arrow.clockwise",
+                size: UI.compactButtonSize,
+                help: "Sync active notifications from macOS Notification Center"
+            ) {
+                Feedback.tap()
+                state.refreshNotifications(resetDismissed: true)
+            }
         }
-        .islandCard(padding: UI.cardPadding)
+        .islandCard(padding: 7)
     }
 }
 
@@ -888,10 +996,10 @@ private struct QuickControlsSurface: View {
                 bluetoothInlineTile
                 ControlModule(
                     symbol: volume.isMicMuted ? "mic.slash.fill" : "mic.fill",
-                    title: "Microphone",
+                    title: "Mic",
                     status: volume.isMicMuteSupported
                         ? (volume.isMicMuted ? "Muted" : "Live")
-                        : "Unavailable",
+                        : "N/A",
                     on: volume.isMicMuted,
                     semanticTint: volume.isMicMuted ? UI.semanticCritical : nil,
                     disabled: !volume.isMicMuteSupported,
@@ -908,8 +1016,8 @@ private struct QuickControlsSurface: View {
                     .transition(.opacity)
             }
 
-            // Row 2: Quick System Utilities (Capture, Record, AirDrop, Displays/Mirroring)
-            HStack(spacing: 5) {
+            // Row 2: Quick System Utilities (Capture, Record, AirDrop, Screen/Displays)
+            HStack(spacing: 4) {
                 secondaryActionButton(
                     symbol: "camera.viewfinder",
                     label: "Capture",
@@ -941,7 +1049,7 @@ private struct QuickControlsSurface: View {
                 }
                 secondaryActionButton(
                     symbol: "airplayvideo",
-                    label: "Displays",
+                    label: "Screen",
                     active: isMirroringDisplay,
                     help: "Screen Mirroring & Displays Settings"
                 ) {
@@ -1008,29 +1116,30 @@ private struct QuickControlsSurface: View {
         let statusColor: Color = threatCount > 0 ? security.highestActiveSeverity.tint : UI.semanticPositive
         let statusText: String = {
             if security.isScanning { return "Scanning…" }
-            if threatCount > 0 { return "\(threatCount) Threat\(threatCount == 1 ? "" : "s")" }
+            if threatCount > 0 { return "\(threatCount) Alert\(threatCount == 1 ? "" : "s")" }
             guard AppSettings.shared.securityGuardEnabled else { return "Shield Off" }
             switch SecurityProtectionLevel.current {
             case .veryHigh: return "Shield Max"
             case .high: return "Shield High"
-            case .standard: return "Shield Active"
+            case .standard: return "Shield On"
             }
         }()
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 5) {
             Button {
                 Feedback.tap()
                 state.closeShade()
                 SettingsWindowController.shared.show(tab: "security")
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4.5) {
                     Circle()
                         .fill(AppSettings.shared.securityGuardEnabled ? statusColor : UI.tertiaryText)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 5.5, height: 5.5)
                     Text(statusText)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(threatCount > 0 ? statusColor : UI.primaryText.opacity(0.88))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
             }
             .buttonStyle(MonoPressableButtonStyle())
@@ -1045,15 +1154,17 @@ private struct QuickControlsSurface: View {
                     SecurityShieldEngine.shared.pickAndScanFile()
                 }
             } label: {
-                HStack(spacing: 3.5) {
+                HStack(spacing: 3) {
                     Image(systemName: "doc.badge.gearshape")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 8.5, weight: .semibold))
                     Text("Scan File")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.system(size: 9, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 .foregroundStyle(UI.primaryText.opacity(0.90))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3.5)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 3)
                 .background(UI.controlFill, in: Capsule())
                 .overlay(Capsule().strokeBorder(UI.tileStroke, lineWidth: 0.6))
             }
@@ -1067,23 +1178,25 @@ private struct QuickControlsSurface: View {
                     SecurityShieldEngine.shared.runFullMacSecurityCheck(showResultInIsland: true)
                 }
             } label: {
-                HStack(spacing: 3.5) {
+                HStack(spacing: 3) {
                     Image(systemName: "checkmark.shield")
-                        .font(.system(size: 9, weight: .semibold))
-                    Text("Mac Check")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text("Audit")
+                        .font(.system(size: 9, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 .foregroundStyle(UI.primaryText.opacity(0.90))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3.5)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 3)
                 .background(UI.controlFill, in: Capsule())
                 .overlay(Capsule().strokeBorder(UI.tileStroke, lineWidth: 0.6))
             }
             .buttonStyle(MonoPressableButtonStyle())
-            .help("Check MacBook for remote intrusions, unauthorized LaunchAgents & Firewall status")
+            .help("Run Mac security check (intrusions, LaunchAgents, Firewall & hidden files)")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5.5)
+        .padding(.horizontal, 7.5)
+        .padding(.vertical, 5)
         .background(UI.tileFill, in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
@@ -1098,7 +1211,7 @@ private struct QuickControlsSurface: View {
                 Feedback.tap()
                 bluetooth.togglePower()
             } label: {
-                HStack(spacing: 6.5) {
+                HStack(spacing: 5) {
                     Image(systemName: on ? "dot.radiowaves.left.and.right" : "bolt.horizontal.circle")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(on ? UI.onActiveSurface : Color.white.opacity(0.78))
@@ -1108,11 +1221,14 @@ private struct QuickControlsSurface: View {
                         .font(UI.controlLabel)
                         .foregroundStyle(on ? UI.primaryText : Color.white.opacity(0.80))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.86)
+                        .layoutPriority(1)
                     if bluetooth.connectedCount > 0 {
                         Text("\(bluetooth.connectedCount)")
                             .font(UI.controlSubLabel)
                             .monospacedDigit()
                             .foregroundStyle(UI.secondaryText)
+                            .fixedSize()
                     }
                     Spacer(minLength: 0)
                 }
@@ -1129,14 +1245,14 @@ private struct QuickControlsSurface: View {
                 Image(systemName: showBluetoothDevices ? "chevron.up" : "chevron.down")
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(showBluetoothDevices ? UI.primaryText : UI.secondaryText)
-                    .frame(width: 20, height: 26)
+                    .frame(width: 18, height: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(MonoPressableButtonStyle())
             .help("Show paired & connected Bluetooth devices")
             .accessibilityLabel("Show Bluetooth devices")
         }
-        .padding(.leading, 6.5)
+        .padding(.leading, 6)
         .padding(.trailing, 2)
         .frame(maxWidth: .infinity)
         .frame(height: UI.toggleHeight)
@@ -1264,14 +1380,16 @@ private struct SecondaryToolButton: View {
             Feedback.tap()
             action()
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(active ? UI.onActiveSurface : (hovering ? UI.primaryText : Color.white.opacity(0.84)))
+            .padding(.horizontal, 3)
             .frame(maxWidth: .infinity)
             .frame(height: UI.presetHeight)
             .background(
@@ -1404,7 +1522,7 @@ private struct QuickAppsLauncherStrip: View {
         var seen = Set<String>()
 
         func appendIfNew(_ app: AppEntry) {
-            guard picked.count < 5, !seen.contains(app.url.path) else { return }
+            guard picked.count < 4, !seen.contains(app.url.path) else { return }
             seen.insert(app.url.path)
             picked.append(app)
         }
@@ -1433,10 +1551,10 @@ private struct QuickAppsLauncherStrip: View {
         VStack(alignment: .leading, spacing: 7) {
             Eyebrow(symbol: "square.grid.2x2.fill", "Quick Launch") {
                 PillButton(
-                    title: "Search \(state.settings.hotkeyDescription)",
+                    title: "Search",
                     symbol: "magnifyingglass",
                     small: true,
-                    help: "Open Quick Search launcher"
+                    help: "Open Quick Search launcher (\(state.settings.hotkeyDescription))"
                 ) {
                     state.openLauncherFromShade()
                 }
@@ -1511,20 +1629,27 @@ private struct QuickFilesCard: View {
             HStack(spacing: 3) {
                 ForEach(QuickFileScope.allCases) { sc in
                     let selected = store.scope == sc
-                    Button(sc.rawValue) {
+                    let label = (sc == .documents) ? "Docs" : sc.rawValue
+                    Button {
                         Feedback.tap()
                         store.scope = sc
+                    } label: {
+                        Text(label)
+                            .font(.system(size: 9, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                            .foregroundStyle(selected ? UI.onActiveSurface : UI.secondaryText)
+                            .padding(.horizontal, 3)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 20)
+                            .background(
+                                selected ? UI.activeSurface : UI.tileFill,
+                                in: Capsule()
+                            )
+                            .contentShape(Capsule())
                     }
-                    .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? UI.onActiveSurface : UI.secondaryText)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 21)
-                    .background(
-                        selected ? UI.activeSurface : UI.tileFill,
-                        in: Capsule()
-                    )
-                    .contentShape(Capsule())
                     .buttonStyle(MonoPressableButtonStyle())
+                    .help(sc.rawValue)
                 }
             }
 
@@ -1620,26 +1745,28 @@ struct NotificationHubSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 5.5) {
+            HStack(spacing: 5) {
                 Image(systemName: "bell.badge.fill")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(UI.secondaryText)
                 Text("NOTIFICATIONS")
                     .font(UI.sectionTitle)
-                    .tracking(0.65)
+                    .tracking(0.6)
                     .foregroundStyle(UI.secondaryText)
+                    .lineLimit(1)
+                    .fixedSize()
                 Text("\(state.unreadCount)")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(UI.primaryText.opacity(0.86))
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 1.5)
+                    .foregroundStyle(UI.primaryText.opacity(0.88))
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1)
                     .background(UI.controlFill, in: Capsule())
 
                 if categories.count >= 2 {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3.5) {
                             filterChip(title: "All", symbol: nil, selected: state.selectedNotificationCategory == nil) {
                                 withAnimation(UI.smoothTransition) { state.selectedNotificationCategory = nil }
                             }
@@ -1651,15 +1778,32 @@ struct NotificationHubSection: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 2)
+                        .padding(.horizontal, 1)
                     }
                 } else {
                     Spacer(minLength: 4)
                 }
 
-                PillButton(title: "Clear All", small: true, help: "Clear all notifications") {
-                    state.clearAll()
+                IconButton(symbol: "arrow.clockwise", size: 18, help: "Sync with macOS Notification Center") {
+                    Feedback.tap()
+                    state.refreshNotifications(resetDismissed: true)
                 }
+
+                Button {
+                    state.clearAll()
+                } label: {
+                    Text("Clear")
+                        .font(.system(size: 9, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .foregroundStyle(Color.white.opacity(0.84))
+                        .padding(.horizontal, 7)
+                        .frame(height: 18)
+                        .background(UI.controlFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+                }
+                .buttonStyle(MonoPressableButtonStyle())
+                .help("Clear all notifications")
             }
             .padding(.horizontal, 2)
 
@@ -1679,15 +1823,18 @@ struct NotificationHubSection: View {
 
     private func filterChip(title: String, symbol: String?, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 3.5) {
+            HStack(spacing: 3) {
                 if let symbol {
-                    Image(systemName: symbol).font(.system(size: 8.5, weight: .semibold))
+                    Image(systemName: symbol).font(.system(size: 8, weight: .semibold))
                 }
-                Text(title).font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 9, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
             }
             .foregroundStyle(selected ? UI.onActiveSurface : Color.white.opacity(0.80))
-            .padding(.horizontal, 8)
-            .frame(height: 21)
+            .padding(.horizontal, 6.5)
+            .frame(height: 18)
             .background(selected ? UI.activeSurface : UI.controlFill, in: Capsule())
             .contentShape(Capsule())
         }
@@ -1715,21 +1862,21 @@ struct NotificationGroupCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Eyebrow(image: group.icon, group.appName, count: group.notes.count) {
                 if headerHovering {
-                    IconButton(symbol: "bell.slash.fill", size: 20, help: "Mute \(group.appName) notifications") {
+                    IconButton(symbol: "bell.slash.fill", size: 17, help: "Mute \(group.appName) notifications") {
                         state.muteNotifications(for: group.bundleID, appName: group.appName)
                     }
                     .transition(.opacity)
                 }
-                IconButton(symbol: "xmark", size: 20, help: "Clear \(group.appName)") {
+                IconButton(symbol: "xmark", size: 17, help: "Clear \(group.appName)") {
                     state.dismissGroup(group)
                 }
             }
-            .padding(.bottom, 7)
+            .padding(.bottom, 4.5)
             .onHover { headerHovering = $0 }
             .animation(UI.smoothTransition, value: headerHovering)
 
             ForEach(Array(visibleNotes.enumerated()), id: \.element.id) { index, note in
-                if index > 0 { HairlineDivider().padding(.vertical, 5) }
+                if index > 0 { HairlineDivider().padding(.vertical, 3.5) }
                 NotificationRow(
                     note: note,
                     onOpen: { state.open(note) },
@@ -1741,25 +1888,25 @@ struct NotificationGroupCard: View {
             }
 
             if hiddenCount > 0 {
-                HairlineDivider().padding(.vertical, 5)
+                HairlineDivider().padding(.vertical, 3.5)
                 Button {
                     withAnimation(UI.smoothTransition) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 8.5, weight: .bold))
-                        Text(expanded ? "Show fewer" : "Show \(hiddenCount) more from \(group.appName)")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 8, weight: .bold))
+                        Text(expanded ? "Show fewer" : "Show \(hiddenCount) more")
+                            .font(.system(size: 9, weight: .semibold))
                         Spacer()
                     }
                     .foregroundStyle(UI.secondaryText)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 1)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(MonoPressableButtonStyle())
             }
         }
-        .islandCard(padding: UI.cardPadding)
+        .islandCard(padding: 7)
     }
 }
 
@@ -1781,90 +1928,92 @@ struct NotificationRow: View {
     private var activeURL: URL? { hideBody ? nil : note.actionURL }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2.5) {
-            HStack(alignment: .center, spacing: 6) {
+        VStack(alignment: .leading, spacing: 1.5) {
+            HStack(alignment: .center, spacing: 5) {
                 Text(note.headline)
-                    .font(UI.title(12))
+                    .font(UI.title(11))
                     .foregroundStyle(UI.primaryText)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if hovering {
-                    IconButton(symbol: "xmark", size: 17, help: "Dismiss", action: onDismiss)
+                    IconButton(symbol: "xmark", size: 15, help: "Dismiss", action: onDismiss)
                 } else {
                     Text(NotificationBannerView.relative(note.date))
-                        .font(UI.metaFont)
+                        .font(.system(size: 8.5, weight: .medium))
+                        .monospacedDigit()
                         .foregroundStyle(UI.tertiaryText)
                 }
             }
 
             if showsSubtitle {
                 Text(note.subtitle)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.78))
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.76))
                     .lineLimit(1)
             }
 
             if hideBody {
                 HStack(spacing: 4) {
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 8.5, weight: .semibold))
+                        .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(UI.secondaryText)
                     Text("Notification content hidden")
                 }
-                .font(UI.body(10.5))
+                .font(UI.body(9.5))
                 .foregroundStyle(UI.secondaryText)
             } else if !note.body.isEmpty {
                 Text(note.body)
-                    .font(UI.body(10.5))
+                    .font(UI.body(9.5))
                     .foregroundStyle(UI.secondaryText)
-                    .lineLimit(3)
+                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if activeOTP != nil || activeURL != nil {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     if let code = activeOTP {
                         Button {
                             copiedCode = true
                             onCopyOTP(code)
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copiedCode = false }
                         } label: {
-                            HStack(spacing: 3.5) {
+                            HStack(spacing: 3) {
                                 Image(systemName: copiedCode ? "checkmark" : "key.fill")
-                                    .font(.system(size: 8.5, weight: .bold))
+                                    .font(.system(size: 8, weight: .bold))
                                 Text(copiedCode ? "Copied" : "Copy \(code)")
-                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                    .font(.system(size: 9, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
+                                    .lineLimit(1)
                             }
                             .foregroundStyle(copiedCode ? UI.onActiveSurface : UI.primaryText)
-                            .padding(.horizontal, 7.5)
-                            .frame(height: 20)
+                            .padding(.horizontal, 6.5)
+                            .frame(height: 18)
                             .background(copiedCode ? UI.semanticPositive : UI.tileActiveFill, in: Capsule())
                         }
                         .buttonStyle(MonoPressableButtonStyle())
                     }
                     if let url = activeURL {
                         Button { onOpenURL(url) } label: {
-                            HStack(spacing: 3.5) {
+                            HStack(spacing: 3) {
                                 Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 8.5, weight: .bold))
+                                    .font(.system(size: 8, weight: .bold))
                                 Text(url.host?.replacingOccurrences(of: "www.", with: "") ?? "Open Link")
-                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .font(.system(size: 9, weight: .semibold))
                                     .lineLimit(1)
                             }
                             .foregroundStyle(Color.white.opacity(0.86))
-                            .padding(.horizontal, 7.5)
-                            .frame(height: 20)
+                            .padding(.horizontal, 6.5)
+                            .frame(height: 18)
                             .background(UI.controlFill, in: Capsule())
                         }
                         .buttonStyle(MonoPressableButtonStyle())
                     }
                 }
-                .padding(.top, 2)
+                .padding(.top, 1.5)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 3.5)
         .background(
             hovering ? UI.tileFill : Color.clear,
             in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)

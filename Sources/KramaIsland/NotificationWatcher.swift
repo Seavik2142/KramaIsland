@@ -266,6 +266,13 @@ enum AppIconCache {
         if bundleID.hasPrefix("com.microsoft.edgemac.app.") {
             return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.edgemac")
         }
+        // Case-insensitive fallback (usernoted's `app` table lowercases bundle IDs such as `com.hnc.discord`).
+        let lower = bundleID.lowercased()
+        for running in NSWorkspace.shared.runningApplications {
+            if running.bundleIdentifier?.lowercased() == lower, let u = running.bundleURL {
+                return u
+            }
+        }
         return nil
     }
 
@@ -306,6 +313,12 @@ enum AppIconCache {
         nameToBundle[key] = bundleID
     }
 
+    private static let genericBundleSuffixes: Set<String> = [
+        "app", "mac", "macos", "ios", "client", "desktop", "helper", "agent",
+        "notification", "notifications", "alertnotificationservice", "usernotification",
+        "console", "main", "release", "beta",
+    ]
+
     static func name(for bundleID: String) -> String {
         if let friendly = systemFriendlyNames[bundleID.lowercased()] { return friendly }
         if let url = url(for: bundleID) {
@@ -315,8 +328,17 @@ enum AppIconCache {
         if bundleID.hasPrefix("com.apple.ncplugin.") {
             return bundleID.replacingOccurrences(of: "com.apple.ncplugin.", with: "").capitalized
         }
-        let tail = bundleID.components(separatedBy: ".").last ?? bundleID
-        return tail.isEmpty ? "Notification" : tail
+        let parts = bundleID
+            .replacingOccurrences(of: "_system_center_:", with: "")
+            .components(separatedBy: ".")
+            .filter { !$0.isEmpty }
+        // Pick the most descriptive reverse-DNS component (skipping TLD/prefix and generic ".app" tails).
+        let meaningful = parts.dropFirst().filter { !genericBundleSuffixes.contains($0.lowercased()) }
+        if let best = meaningful.last ?? parts.last, !best.isEmpty {
+            let cleaned = best.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+            return cleaned.prefix(1).uppercased() + cleaned.dropFirst()
+        }
+        return "Notification"
     }
 
     static func icon(for bundleID: String, appName: String = "") -> NSImage {
@@ -376,8 +398,8 @@ final class NotificationWatcher: ObservableObject {
 
     /// Called on the main thread for each new notification, oldest first.
     var onNotification: ((NotchNotification) -> Void)?
-    /// Called once on the main thread at startup with notifications already in the Centre, newest first.
-    var onHistory: (([NotchNotification]) -> Void)?
+    /// Called on the main thread when history is loaded or synced from macOS Notification Center (`resetDismissed` true on manual refresh).
+    var onHistory: (([NotchNotification], Bool) -> Void)?
     /// Called on the main thread with the current problem (and the pane that fixes it), or nil when all is well.
     var onStatus: ((IslandHint?) -> Void)?
     /// Asked on the main thread before closing macOS's original top-right banner (false while Quiet Mode
@@ -435,6 +457,7 @@ final class NotificationWatcher: ObservableObject {
     private var db: OpaquePointer?
     private var startDate: Double = 0
     private var lastDate: Double = 0
+    private var lastRecID: Int64 = 0
     private var seenUUIDs: [String: Double] = [:]
     private var recentDedupe: [String: Date] = [:]   // dedupeKey -> delivery timestamp (main thread)
     private var timer: DispatchSourceTimer?
@@ -481,6 +504,20 @@ final class NotificationWatcher: ObservableObject {
     func refreshLiveObserver() {
         liveObserver.rearmIfNeeded()
         refreshEngineStatus()
+    }
+
+    /// Re-reads active real notifications from macOS Notification Center (`usernoted`).
+    /// Pass `resetDismissed: true` for explicit user Refresh actions in the Inbox tab.
+    func refreshHistory(resetDismissed: Bool = false) {
+        liveObserver.rearmIfNeeded()
+        queue.async { [self] in
+            if db == nil {
+                openDatabase(resetDismissed: resetDismissed)
+                return
+            }
+            loadHistory(resetDismissed: resetDismissed)
+            refreshEngineStatus()
+        }
     }
 
     deinit {
@@ -556,7 +593,7 @@ final class NotificationWatcher: ObservableObject {
 
     // MARK: - Engine 1: SQLite / WAL Notification Center Store
 
-    private func openDatabase() {
+    private func openDatabase(resetDismissed: Bool = false) {
         var handle: OpaquePointer?
         let path = Self.databaseURL.path
         switch Self.storeAccess() {
@@ -586,7 +623,7 @@ final class NotificationWatcher: ObservableObject {
             lastDate = startDate
             refreshEngineStatus()
             report(nil)
-            loadHistory()
+            loadHistory(resetDismissed: resetDismissed)
             if walSource == nil { watchWAL() }
         } else {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
@@ -637,30 +674,32 @@ final class NotificationWatcher: ObservableObject {
         DispatchQueue.main.async { self.onStatus?(problem) }
     }
 
-    private func loadHistory() {
+    private func loadHistory(resetDismissed: Bool = false) {
         guard let db else { return }
-        let dayAgo = startDate - 24 * 3600
+        // Load all active real notifications currently held in macOS Notification Center (`usernoted`
+        // automatically deletes cleared alerts from `record`, so no artificial 24h cutoff is needed).
         let sql = """
             SELECT r.rec_id, a.identifier, r.data, r.delivered_date, hex(r.uuid)
             FROM record r JOIN app a ON a.app_id = r.app_id
-            WHERE r.delivered_date > ? AND r.delivered_date <= ?
+            WHERE r.delivered_date > 0
             ORDER BY r.delivered_date DESC LIMIT 80
             """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_double(stmt, 1, dayAgo)
-        sqlite3_bind_double(stmt, 2, startDate)
 
         var history: [NotchNotification] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
+            let recID = sqlite3_column_int64(stmt, 0)
+            if recID > lastRecID { lastRecID = recID }
             if let note = decode(stmt) {
-                seenUUIDs[note.id] = note.date.timeIntervalSinceReferenceDate
+                let delivered = note.date.timeIntervalSinceReferenceDate
+                seenUUIDs[note.id] = delivered
+                if delivered > lastDate { lastDate = delivered }
                 history.append(note)
             }
         }
-        guard !history.isEmpty else { return }
-        DispatchQueue.main.async { self.onHistory?(history) }
+        DispatchQueue.main.async { self.onHistory?(history, resetDismissed) }
     }
 
     private func poll() {
@@ -668,27 +707,30 @@ final class NotificationWatcher: ObservableObject {
         let sql = """
             SELECT r.rec_id, a.identifier, r.data, r.delivered_date, hex(r.uuid)
             FROM record r JOIN app a ON a.app_id = r.app_id
-            WHERE r.delivered_date > ?
+            WHERE r.rec_id > ? OR r.delivered_date > ?
             ORDER BY r.delivered_date ASC
             """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_double(stmt, 1, lastDate - 30)
+        sqlite3_bind_int64(stmt, 1, lastRecID)
+        sqlite3_bind_double(stmt, 2, lastDate - 60)
 
         var fresh: [NotchNotification] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
+            let recID = sqlite3_column_int64(stmt, 0)
             let delivered = sqlite3_column_double(stmt, 3)
             let uuid = sqlite3_column_text(stmt, 4).map { String(cString: $0) }
-                ?? "rec-\(sqlite3_column_int64(stmt, 0))"
+                ?? "rec-\(recID)"
+            if recID > lastRecID { lastRecID = recID }
             guard seenUUIDs[uuid] == nil else { continue }
             seenUUIDs[uuid] = delivered
-            guard delivered > startDate else { continue }
+            guard delivered > startDate - 5 else { continue }
             lastDate = max(lastDate, delivered)
             if let note = decode(stmt) { fresh.append(note) }
         }
 
-        let cutoff = lastDate - 120
+        let cutoff = max(lastDate, startDate) - 300
         seenUUIDs = seenUUIDs.filter { $0.value > cutoff }
         fresh.forEach { deliverIfFresh($0) }
     }
@@ -705,8 +747,13 @@ final class NotificationWatcher: ObservableObject {
         let req = plist["req"] as? [String: Any] ?? [:]
         let title = (req["titl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let subtitle = (req["subt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = (req["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let threadID = (req["thrd"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawBody = (req["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = rawBody
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let threadID = ((req["thre"] as? String) ?? (req["thrd"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !(title.isEmpty && subtitle.isEmpty && body.isEmpty) else { return nil }
 
         let tableID = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
