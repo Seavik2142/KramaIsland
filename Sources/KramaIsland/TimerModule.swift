@@ -95,16 +95,16 @@ struct TimerCard: View {
     var body: some View {
         Group {
             if engine.isActive {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     ZStack {
-                        TimerRing(progress: engine.progress, size: 34, lineWidth: 3, tint: UI.trackFill)
+                        TimerRing(progress: engine.progress, size: 26, lineWidth: 2.5, tint: UI.trackFill)
                         Image(systemName: "timer")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(UI.primaryText)
                     }
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 0.5) {
                         Text(engine.display)
-                            .font(UI.numeral(18))
+                            .font(UI.numeral(14.5))
                             .foregroundStyle(UI.primaryText)
                             .monospacedDigit()
                         Text(engine.isRunning ? "Running" : "Paused")
@@ -114,24 +114,26 @@ struct TimerCard: View {
                     Spacer(minLength: 4)
                     IconButton(
                         symbol: engine.isRunning ? "pause.fill" : "play.fill",
-                        size: 26,
+                        size: 22,
                         active: engine.isRunning,
                         help: engine.isRunning ? "Pause timer" : "Resume timer"
                     ) { engine.toggle() }
                     IconButton(
                         symbol: "stop.fill",
-                        size: 26,
+                        size: 22,
                         help: "Stop and reset timer"
                     ) { engine.reset() }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 7) {
-                    Eyebrow(symbol: "timer", "Timer")
-                    HStack(spacing: 5) {
-                        ForEach(engine.presets, id: \.self) { m in
-                            TimerPresetButton(minutes: m) {
-                                engine.start(minutes: m)
-                            }
+                HStack(spacing: 5) {
+                    Image(systemName: "timer")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(UI.secondaryText)
+                        .frame(width: 14)
+                        .help("Start a quick timer")
+                    ForEach(engine.presets, id: \.self) { m in
+                        TimerPresetButton(minutes: m) {
+                            engine.start(minutes: m)
                         }
                     }
                 }
@@ -150,7 +152,7 @@ private struct TimerPresetButton: View {
     var body: some View {
         Button(action: action) {
             Text("\(minutes)m")
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(hovering ? UI.primaryText : Color.white.opacity(0.84))
                 .frame(maxWidth: .infinity)

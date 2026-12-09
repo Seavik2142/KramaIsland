@@ -36,10 +36,10 @@ struct IslandLayout: Equatable {
 
     static let earWidth: CGFloat = 34
     static let nonNotchCompactWidth: CGFloat = 236
-    static let defaultShadeWidth: CGFloat = 720
-    static let defaultShadeHeight: CGFloat = 450
-    static let shadeWidth: CGFloat = 720
-    static let launcherWidth: CGFloat = 600
+    static let defaultShadeWidth: CGFloat = 548
+    static let defaultShadeHeight: CGFloat = 296
+    static let shadeWidth: CGFloat = 548
+    static let launcherWidth: CGFloat = 540
 
     // Max heights of the open content below the notch; the black surface hugs the real content.
     static let activityMaxHeight: CGFloat = 70
@@ -63,8 +63,8 @@ struct IslandLayout: Equatable {
 
     /// Clamped vertical height budget for the Shade's scrollable content area on `geo.screen`.
     func shadeScrollHeight(_ geo: NotchGeometry) -> CGFloat {
-        let maxOnScreen = max(220, geo.screen.visibleFrame.height - geo.notchHeight - 116)
-        return max(220, min(customHeight, maxOnScreen))
+        let maxOnScreen = max(200, geo.screen.visibleFrame.height - geo.notchHeight - 116)
+        return max(200, min(customHeight, maxOnScreen))
     }
 
     /// Clamped vertical height for the Launcher results list.
@@ -91,9 +91,9 @@ struct IslandLayout: Equatable {
         case .faceScan: return 34
         case .volume: return 22
         case .activity: return 20
-        case .securityAlert: return 24
-        case .smartTiling: return 24
-        default: return 28
+        case .securityAlert: return 22
+        case .smartTiling: return 22
+        default: return 22
         }
     }
 

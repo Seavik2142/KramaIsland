@@ -1397,14 +1397,14 @@ struct ShadeVolumeCard: View {
     @State private var showDevices = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
                 Image(systemName: volume.deviceSymbol)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(UI.secondaryText)
                 Text(volume.deviceName.uppercased())
                     .font(UI.sectionTitle)
-                    .tracking(0.6)
+                    .tracking(0.55)
                     .foregroundStyle(UI.secondaryText)
                     .lineLimit(1)
                     .help(volume.deviceName)
@@ -1412,15 +1412,15 @@ struct ShadeVolumeCard: View {
                 Text(volume.isControlSupported
                      ? (volume.isMuted ? "Muted" : "\(Int((volume.effectiveVolume * 100).rounded()))%")
                      : "Fixed")
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(volume.isMuted ? UI.semanticCritical : UI.primaryText.opacity(0.88))
+                    .foregroundStyle(volume.isMuted ? UI.semanticCritical : UI.primaryText.opacity(0.84))
                     .contentTransition(.numericText())
 
                 if volume.isMicMuteSupported {
                     IconButton(
                         symbol: volume.isMicMuted ? "mic.slash.fill" : "mic.fill",
-                        size: 20,
+                        size: 18,
                         tint: volume.isMicMuted ? UI.semanticCritical : nil,
                         help: volume.isMicMuted ? "Unmute microphone (\(volume.inputDeviceName))" : "Mute microphone (\(volume.inputDeviceName))"
                     ) {
@@ -1434,15 +1434,15 @@ struct ShadeVolumeCard: View {
                         volume.refreshAudioDevices()
                         withAnimation(UI.smoothTransition) { showDevices.toggle() }
                     } label: {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 2.5) {
                             Image(systemName: "airplayaudio")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: 8.5, weight: .semibold))
                             Image(systemName: showDevices ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 7.5, weight: .bold))
+                                .font(.system(size: 7, weight: .bold))
                         }
                         .foregroundStyle(showDevices ? UI.onActiveSurface : UI.secondaryText)
-                        .padding(.horizontal, 6.5)
-                        .frame(height: 20)
+                        .padding(.horizontal, 5.5)
+                        .frame(height: 18)
                         .background(showDevices ? UI.activeSurface : UI.controlFill, in: Capsule())
                         .contentShape(Capsule())
                     }
@@ -1572,13 +1572,13 @@ struct VolumeSlider: View {
     @State private var dragging = false
 
     var body: some View {
-        HStack(spacing: compact ? 8 : 9) {
+        HStack(spacing: compact ? 6 : 6) {
             if !compact {
                 Button { volume.toggleMute(showHUD: false) } label: {
                     Image(systemName: volume.isMuted || volume.volume <= 0.001 ? "speaker.slash.fill" : "speaker.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(volume.isMuted ? UI.semanticCritical : UI.secondaryText)
-                        .frame(width: 15, height: 15)
+                        .frame(width: 12, height: 12)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(MonoPressableButtonStyle())
@@ -1589,21 +1589,24 @@ struct VolumeSlider: View {
             GeometryReader { geo in
                 let w = max(1, geo.size.width)
                 let x = w * CGFloat(min(max(volume.effectiveVolume, 0), 1))
-                let barHeight: CGFloat = (hovering || dragging) && volume.isControlSupported ? 5.5 : 3.5
+                let barHeight: CGFloat = (hovering || dragging) && volume.isControlSupported ? 5.5 : 4
                 ZStack(alignment: .leading) {
-                    Capsule().fill(UI.track).frame(height: barHeight)
+                    Capsule()
+                        .fill(UI.track)
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5))
+                        .frame(height: barHeight)
                     Capsule()
                         .fill(volume.isMuted ? Color.white.opacity(0.30) : UI.trackFill)
                         .frame(width: max(0, x), height: barHeight)
                     Circle()
                         .fill(Color.white)
-                        .frame(width: 11, height: 11)
-                        .offset(x: min(max(0, x - 5.5), w - 11))
+                        .frame(width: 10, height: 10)
+                        .offset(x: min(max(0, x - 5), w - 10))
                         .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
                         .opacity((hovering || dragging) && volume.isControlSupported ? 1 : 0)
                 }
                 .frame(maxHeight: .infinity)
-                .contentShape(Rectangle().inset(by: -7))
+                .contentShape(Rectangle().inset(by: -6))
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
@@ -1618,16 +1621,16 @@ struct VolumeSlider: View {
                     value: volume.effectiveVolume
                 )
             }
-            .frame(height: 14)
+            .frame(height: 12)
             .onHover { hovering = $0 }
             .animation(UI.smoothTransition, value: hovering)
 
             if !compact {
                 Button { volume.step(up: true, showHUD: false) } label: {
                     Image(systemName: "speaker.wave.3.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(UI.secondaryText)
-                        .frame(width: 15, height: 15)
+                        .frame(width: 12, height: 12)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(MonoPressableButtonStyle())

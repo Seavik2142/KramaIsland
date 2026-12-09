@@ -1507,10 +1507,10 @@ struct SettingsView: View {
         let showsNotchStyle = targetScreen.map { $0.safeAreaInsets.top > 0 } ?? true
 
         let presets: [(String, Double, Double, Double, Double)] = [
-            ("Compact", 440, 480, 0, 0),
-            ("Default", 720, 450, 0, 0),
-            ("Wide", 800, 490, 24, 2),
-            ("Large", 880, 560, 48, 4),
+            ("Mini", 400, 340, 0, 0),
+            ("Compact", 548, 296, 0, 0),
+            ("Balanced", 620, 340, 0, 0),
+            ("Wide", 720, 410, 24, 2),
         ]
 
         let screenW: CGFloat = 122
@@ -1677,7 +1677,7 @@ struct SettingsView: View {
                                 label: "Height",
                                 valueText: "\(Int(h)) pt",
                                 binding: sizeBinding(\.height),
-                                range: 280...860,
+                                range: 220...860,
                                 step: 10
                             )
                         }
