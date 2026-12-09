@@ -73,9 +73,13 @@ struct SecuritySettingsView: View {
                         Text("Checked \(summary.scannedAt.formatted(date: .omitted, time: .shortened))")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
+                    } else if let hidden = engine.lastHiddenScanSummary {
+                        Text("Hidden scan \(hidden.scannedAt.formatted(date: .omitted, time: .shortened)) · \(hidden.itemsInspected) items")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
                 }
-                Text("100% on-device macOS defense: fake Apple app & cache malware hunter, BTM login items, setuid-root escalation guard, browser debug port 9222 cookie guard, RAT detection, and 10-point system posture.")
+                Text("100% on-device macOS defense: hidden dotfiles & chflags UF_HIDDEN scanner, patched/dylib-injected app detector, fake Apple app & cache malware hunter, BTM login items, browser debug port 9222 cookie guard, RAT detection, and 10-point system posture.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -92,18 +96,19 @@ struct SecuritySettingsView: View {
                     .disabled(engine.isScanning)
 
                     Button {
-                        engine.pickAndScanFile()
+                        engine.runDeepHiddenFilesScan(showResultInIsland: true)
                     } label: {
-                        Label("Scan File…", systemImage: "doc.badge.gearshape")
+                        Label("Hidden Files Scan", systemImage: "eye.slash.fill")
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(engine.isScanning)
 
                     Button {
-                        engine.triggerPreviewAlert()
+                        engine.pickAndScanFile()
                     } label: {
-                        Label("Test Alert", systemImage: "bell.badge")
+                        Label("Scan File…", systemImage: "doc.badge.gearshape")
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .buttonStyle(.bordered)
@@ -430,6 +435,12 @@ struct SecuritySettingsView: View {
                     .foregroundStyle(.secondary)
                     .tracking(0.5)
                 Spacer()
+                Button("Test Alert") {
+                    engine.triggerPreviewAlert()
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
                 if !engine.alerts.isEmpty {
                     if engine.unacknowledgedThreatCount > 0 {
                         Button("Mark Reviewed") {
