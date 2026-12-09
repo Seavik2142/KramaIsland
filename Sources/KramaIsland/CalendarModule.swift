@@ -145,14 +145,14 @@ struct CalendarDateBadge: View {
         let shape = RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
         VStack(spacing: 0) {
             Text(month)
-                .font(.system(size: 7, weight: .bold))
-                .tracking(0.3)
+                .font(.system(size: max(6, size * 0.23), weight: .bold))
+                .tracking(0.25)
                 .foregroundStyle(UI.onActiveSurface)
                 .frame(maxWidth: .infinity)
                 .frame(height: size * 0.34)
                 .background(UI.activeSurface)
             Text(day)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .font(.system(size: max(10, size * 0.42), weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(UI.primaryText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -170,20 +170,20 @@ struct CalendarRow: View {
 
     var body: some View {
         if let e = calendar.next {
-            HStack(spacing: 10) {
-                CalendarDateBadge(date: e.start, tint: e.color, size: 32)
-                VStack(alignment: .leading, spacing: 1.5) {
+            HStack(spacing: 8) {
+                CalendarDateBadge(date: e.start, tint: e.color, size: 26)
+                VStack(alignment: .leading, spacing: 0.5) {
                     Text(e.title)
-                        .font(UI.title(12))
+                        .font(UI.title(11))
                         .foregroundStyle(UI.primaryText)
                         .lineLimit(1)
                         .help(e.title)
-                    HStack(spacing: 4.5) {
+                    HStack(spacing: 4) {
                         if e.isNow {
-                            Circle().fill(UI.semanticPositive).frame(width: 5.5, height: 5.5)
+                            Circle().fill(UI.semanticPositive).frame(width: 5, height: 5)
                         }
                         Text(e.relative)
-                            .font(UI.body(10.5))
+                            .font(UI.body(9.5))
                             .foregroundStyle(e.isNow ? UI.semanticPositive : UI.secondaryText)
                             .lineLimit(1)
                     }
@@ -198,12 +198,12 @@ struct CalendarRow: View {
             .foregroundStyle(UI.primaryText)
             .islandCard(padding: UI.cardPadding)
         } else if calendar.canAsk {
-            HStack(spacing: 10) {
-                IconBadge(symbol: "calendar.badge.plus", tint: UI.primaryText, size: 30)
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text("Next event").font(UI.title(12))
-                    Text("See upcoming events and join calls here")
-                        .font(UI.body(10.5))
+            HStack(spacing: 8) {
+                IconBadge(symbol: "calendar.badge.plus", tint: UI.primaryText, size: 26)
+                VStack(alignment: .leading, spacing: 0.5) {
+                    Text("Next event").font(UI.title(11))
+                    Text("Upcoming events & meeting links")
+                        .font(UI.body(9.5))
                         .foregroundStyle(UI.secondaryText)
                         .lineLimit(1)
                 }

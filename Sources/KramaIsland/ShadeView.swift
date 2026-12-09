@@ -66,11 +66,11 @@ struct ShadeContent: View {
         let activeLayout = state.layout(for: activeDisplayID)
         let activeSize = settings.sizeProfile(forDisplayID: activeDisplayID)
         let bodyW = activeLayout.bodyWidth(activeGeo)
-        let isHorizontal = bodyW >= 540
+        let isHorizontal = bodyW >= 480
         let scrollH = activeLayout.shadeScrollHeight(activeGeo)
         let isTallerThanDefault = activeSize.clampedHeight > IslandLayout.defaultShadeHeight + 1
 
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             headerBar(isHorizontal: isHorizontal)
 
             if !isHorizontal, availableTabs.count > 1 {
@@ -88,7 +88,7 @@ struct ShadeContent: View {
                         notificationsWorkspace(isHorizontal: isHorizontal)
                     }
                 }
-                .padding(.bottom, 2)
+                .padding(.bottom, 1)
                 .background(
                     GeometryReader { proxy in
                         Color.clear
@@ -101,9 +101,9 @@ struct ShadeContent: View {
             .frame(height: isTallerThanDefault ? scrollH : min(scrollH, max(120, contentHeight)))
             .scrollIndicators(.never)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 10)
+        .padding(.top, 2)
+        .padding(.bottom, 10)
         .frame(maxWidth: .infinity)
         .foregroundStyle(UI.primaryText)
         .overlay(alignment: .bottomTrailing) { resizeGrip }
@@ -134,15 +134,15 @@ struct ShadeContent: View {
     // MARK: - Compact Native Header
 
     private func headerBar(isHorizontal: Bool) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .center, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(now, format: .dateTime.hour().minute())
                     .font(UI.windowTitle)
                     .tracking(-0.2)
                     .monospacedDigit()
                     .foregroundStyle(UI.primaryText)
                 Text(now, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(UI.secondaryText)
                     .lineLimit(1)
             }
@@ -217,7 +217,7 @@ struct ShadeContent: View {
             }
         } label: {
             Image(systemName: "power")
-                .font(.system(size: 10.8, weight: .semibold))
+                .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(Color.white.opacity(0.84))
                 .frame(width: UI.headerButtonSize, height: UI.headerButtonSize)
                 .background(UI.controlFill, in: Circle())
@@ -237,9 +237,9 @@ struct ShadeContent: View {
                 tabSegmentButton(tab)
             }
         }
-        .padding(2.5)
+        .padding(2)
         .background(Color.white.opacity(0.055), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.65))
     }
 
     private func tabSegmentButton(_ tab: ShadeTab) -> some View {
@@ -268,32 +268,32 @@ struct ShadeContent: View {
             Feedback.tap()
             withAnimation(transitionAnimation) { state.shadeTab = tab }
         } label: {
-            HStack(spacing: 4.5) {
+            HStack(spacing: 4) {
                 Image(systemName: tabSymbol(tab))
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 8.5, weight: .semibold))
                 Text(tabTitle(tab))
-                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
                     .fixedSize()
                 if tab != .controls, badgeCount > 0 {
                     Text("\(badgeCount)")
-                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                        .font(.system(size: 8, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(badgeText)
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 0.5)
                         .background(badgeFill, in: Capsule())
                 } else if tab == .controls, state.timer.isActive {
                     Circle()
                         .fill(UI.primaryText)
-                        .frame(width: 4.5, height: 4.5)
+                        .frame(width: 4, height: 4)
                 }
             }
             .foregroundStyle(selected ? UI.primaryText : UI.secondaryText)
-            .padding(.horizontal, 9)
-            .frame(height: 23)
+            .padding(.horizontal, 7.5)
+            .frame(height: 19)
             .background(pillFill, in: Capsule())
-            .overlay(Capsule().strokeBorder(pillBorder, lineWidth: 0.65))
+            .overlay(Capsule().strokeBorder(pillBorder, lineWidth: 0.6))
             .contentShape(Capsule())
         }
         .buttonStyle(MonoPressableButtonStyle())
@@ -365,9 +365,6 @@ struct ShadeContent: View {
             if settings.batteryAlertsEnabled, status.battery.hasInternalBattery {
                 shadeBatteryCard
             }
-            if settings.calendarEnabled, calendar.next != nil || calendar.canAsk {
-                CalendarRow(calendar: calendar)
-            }
         }
     }
 
@@ -384,6 +381,9 @@ struct ShadeContent: View {
             }
             if settings.timerEnabled {
                 TimerCard(engine: state.timer)
+            }
+            if settings.calendarEnabled, calendar.next != nil || calendar.canAsk {
+                CalendarRow(calendar: calendar)
             }
         }
     }
@@ -460,26 +460,26 @@ struct ShadeContent: View {
             return UI.trackFill
         }()
 
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .center, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 7) {
                 Image(systemName: BatteryBadge.symbol(percent: info.percent, onAC: info.onAC, isOptimizedHold: info.isOptimizedHold))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(statusAccent)
-                    .frame(width: 26, height: 26)
-                    .background(UI.tileFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .frame(width: 22, height: 22)
+                    .background(UI.tileFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .strokeBorder(UI.tileStroke, lineWidth: 0.6)
                     )
 
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 5) {
+                VStack(alignment: .leading, spacing: 0.5) {
+                    HStack(spacing: 4) {
                         Text("\(info.percent)%")
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(UI.primaryText)
                         Text(info.statusLabel)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(info.isLowPowerMode ? UI.semanticWarning : UI.secondaryText)
                             .lineLimit(1)
                     }
@@ -492,18 +492,18 @@ struct ShadeContent: View {
                     }
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 3)
 
-                VStack(alignment: .trailing, spacing: 1) {
+                VStack(alignment: .trailing, spacing: 0.5) {
                     if let maxCap = info.maxCapacityPercent {
                         Text("\(maxCap)% Health")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .font(.system(size: 9, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(maxCap < 80 ? UI.semanticWarning : UI.secondaryText)
                     }
                     if let cyc = info.cycleCount {
                         Text("\(cyc) cycles")
-                            .font(.system(size: 9.5, design: .rounded))
+                            .font(.system(size: 8.5, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(UI.tertiaryText)
                     }
@@ -522,7 +522,7 @@ struct ShadeContent: View {
             TrackBar(
                 fraction: Double(min(max(info.percent, 0), 100)) / 100.0,
                 tint: statusAccent,
-                height: 3
+                height: 2.5
             )
 
             if showBatteryDetails {
@@ -623,21 +623,21 @@ struct ShadeContent: View {
     private var resizeGrip: some View {
         ZStack {
             Path { p in
-                p.move(to: CGPoint(x: 13, y: 5))
-                p.addLine(to: CGPoint(x: 5, y: 13))
-                p.move(to: CGPoint(x: 13, y: 9.5))
-                p.addLine(to: CGPoint(x: 9.5, y: 13))
+                p.move(to: CGPoint(x: 10, y: 4))
+                p.addLine(to: CGPoint(x: 4, y: 10))
+                p.move(to: CGPoint(x: 10, y: 7.5))
+                p.addLine(to: CGPoint(x: 7.5, y: 10))
             }
             .stroke(
-                Color.white.opacity(resizeHovering || resizeStartSize != nil ? 0.62 : 0.20),
-                style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
+                Color.white.opacity(resizeHovering || resizeStartSize != nil ? 0.55 : 0.14),
+                style: StrokeStyle(lineWidth: 1.2, lineCap: .round)
             )
-            .frame(width: 15, height: 15)
+            .frame(width: 12, height: 12)
         }
-        .frame(width: 22, height: 22)
+        .frame(width: 18, height: 18)
         .contentShape(Rectangle())
-        .padding(.trailing, 6)
-        .padding(.bottom, 6)
+        .padding(.trailing, 5)
+        .padding(.bottom, 5)
         .onHover { resizeHovering = $0 }
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
@@ -651,7 +651,7 @@ struct ShadeContent: View {
                     }
                     guard let start = resizeStartSize else { return }
                     let nextW = min(max(start.width + value.translation.width * 2, 360), 920)
-                    let nextH = min(max(start.height + value.translation.height, 280), 860)
+                    let nextH = min(max(start.height + value.translation.height, 220), 860)
                     var updated = settings.sizeProfile(forSelection: targetKey)
                     updated.width = Double((nextW / 2).rounded() * 2)
                     updated.height = Double((nextH / 2).rounded() * 2)
@@ -776,7 +776,7 @@ private struct QuickControlsSurface: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Eyebrow(symbol: "switch.2", "Quick Controls")
 
             LazyVGrid(columns: Self.twoColumns, spacing: UI.gridGap) {
@@ -1098,28 +1098,28 @@ private struct QuickControlsSurface: View {
                 Feedback.tap()
                 bluetooth.togglePower()
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6.5) {
                     Image(systemName: on ? "dot.radiowaves.left.and.right" : "bolt.horizontal.circle")
-                        .font(.system(size: UI.iconRegular, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(on ? UI.onActiveSurface : Color.white.opacity(0.78))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 20, height: 20)
                         .background(on ? UI.activeSurface : UI.controlFill, in: Circle())
-                    VStack(alignment: .leading, spacing: 0.5) {
-                        Text("Bluetooth")
-                            .font(UI.controlLabel)
-                            .foregroundStyle(on ? UI.primaryText : Color.white.opacity(0.84))
-                            .lineLimit(1)
-                        Text(bluetooth.statusText)
+                    Text("Bluetooth")
+                        .font(UI.controlLabel)
+                        .foregroundStyle(on ? UI.primaryText : Color.white.opacity(0.80))
+                        .lineLimit(1)
+                    if bluetooth.connectedCount > 0 {
+                        Text("\(bluetooth.connectedCount)")
                             .font(UI.controlSubLabel)
-                            .foregroundStyle(on ? Color.white.opacity(0.76) : UI.secondaryText)
-                            .lineLimit(1)
+                            .monospacedDigit()
+                            .foregroundStyle(UI.secondaryText)
                     }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(MonoPressableButtonStyle())
-            .help("Toggle Bluetooth power")
+            .help("Toggle Bluetooth power (\(bluetooth.statusText))")
 
             Button {
                 Feedback.tap()
@@ -1127,17 +1127,17 @@ private struct QuickControlsSurface: View {
                 withAnimation(transitionAnimation) { showBluetoothDevices.toggle() }
             } label: {
                 Image(systemName: showBluetoothDevices ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(showBluetoothDevices ? UI.primaryText : UI.secondaryText)
-                    .frame(width: 22, height: 32)
+                    .frame(width: 20, height: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(MonoPressableButtonStyle())
             .help("Show paired & connected Bluetooth devices")
             .accessibilityLabel("Show Bluetooth devices")
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 3)
+        .padding(.leading, 6.5)
+        .padding(.trailing, 2)
         .frame(maxWidth: .infinity)
         .frame(height: UI.toggleHeight)
         .background(on ? UI.tileActiveFill : UI.tileFill, in: RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))
@@ -1300,7 +1300,7 @@ private struct BrightnessSurface: View {
     @ObservedObject var keyboard: KeyboardBacklightController
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             if brightness.isSupported {
                 MonoSliderRow(
                     lowSymbol: "sun.min.fill",

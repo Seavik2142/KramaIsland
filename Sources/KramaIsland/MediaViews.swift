@@ -331,48 +331,47 @@ struct ShadeMediaCard: View {
     @State private var showDevices = false
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Button(action: controller.openPlayer) {
-                    ArtworkView(image: media.artwork, size: 44, radius: 9, fallbackIcon: media.icon)
+                    ArtworkView(image: media.artwork, size: 36, radius: 7.5, fallbackIcon: media.icon)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.65)
+                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
                         )
                 }
                 .buttonStyle(MonoPressableButtonStyle())
                 .help("Open \(media.platformCaption)")
 
-                VStack(alignment: .leading, spacing: 1.5) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(media.title.isEmpty ? media.platformName : media.title)
-                        .font(UI.title(12.5))
+                        .font(UI.title(11))
                         .foregroundStyle(UI.primaryText)
                         .lineLimit(1)
                         .help(media.title.isEmpty ? media.platformName : media.title)
                     Text(media.subtitle.isEmpty ? media.platformCaption : media.subtitle)
-                        .font(UI.body(10.5))
+                        .font(UI.body(9.5))
                         .foregroundStyle(UI.secondaryText)
                         .lineLimit(1)
-                    HStack(spacing: 4) {
-                        Image(nsImage: media.icon).resizable().frame(width: 10, height: 10)
+                    HStack(spacing: 3.5) {
+                        Image(nsImage: media.icon).resizable().frame(width: 9, height: 9)
                         Text(media.platformCaption).font(UI.metaFont).lineLimit(1)
                         if media.isPlaying {
-                            LevelMeter(playing: true, tint: UI.secondaryText).scaleEffect(0.58)
+                            LevelMeter(playing: true, tint: UI.secondaryText).scaleEffect(0.52)
                         }
                     }
                     .foregroundStyle(UI.tertiaryText)
-                    .padding(.top, 0.5)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(spacing: 4) {
-                    TransportButton(symbol: "backward.fill", glyph: 11, size: 26) { controller.previous() }
+                HStack(spacing: 3) {
+                    TransportButton(symbol: "backward.fill", glyph: 9.5, size: 22) { controller.previous() }
                         .help("Previous track")
-                    TransportButton(symbol: media.isPlaying ? "pause.fill" : "play.fill", glyph: 12.5, size: 30, filled: true) {
+                    TransportButton(symbol: media.isPlaying ? "pause.fill" : "play.fill", glyph: 10.5, size: 26, filled: true) {
                         controller.togglePlayPause()
                     }
                     .help(media.isPlaying ? "Pause" : "Play")
-                    TransportButton(symbol: "forward.fill", glyph: 11, size: 26) { controller.next() }
+                    TransportButton(symbol: "forward.fill", glyph: 9.5, size: 22) { controller.next() }
                         .help("Next track")
                 }
             }

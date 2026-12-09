@@ -8,26 +8,26 @@ import SwiftUI
 /// horizontal Control Center, Shelf, Inbox, and Launcher share one restrained macOS language.
 enum UI {
     // MARK: - Corner Radii
-    static let cardRadius: CGFloat = 14
-    static let tileRadius: CGFloat = 10
-    static let pillRadius: CGFloat = 8
+    static let cardRadius: CGFloat = 11
+    static let tileRadius: CGFloat = 8
+    static let pillRadius: CGFloat = 6.5
 
     // MARK: - Spacing & Density
-    static let cardPadding: CGFloat = 10
-    static let stack: CGFloat = 8           // vertical spacing between grouped surfaces
-    static let columnGap: CGFloat = 8       // horizontal spacing between columns
-    static let gridGap: CGFloat = 6         // tight spacing between controls inside a shared surface
+    static let cardPadding: CGFloat = 8
+    static let stack: CGFloat = 6           // vertical spacing between grouped surfaces
+    static let columnGap: CGFloat = 6       // horizontal spacing between columns
+    static let gridGap: CGFloat = 5         // tight spacing between controls inside a shared surface
 
     // MARK: - Component Dimensions
-    static let headerButtonSize: CGFloat = 26
-    static let compactButtonSize: CGFloat = 22
-    static let toggleHeight: CGFloat = 40
-    static let presetHeight: CGFloat = 26
+    static let headerButtonSize: CGFloat = 22
+    static let compactButtonSize: CGFloat = 19
+    static let toggleHeight: CGFloat = 30
+    static let presetHeight: CGFloat = 22
 
     // MARK: - Icon Sizes
-    static let iconSmall: CGFloat = 10
-    static let iconRegular: CGFloat = 11.5
-    static let iconMedium: CGFloat = 13
+    static let iconSmall: CGFloat = 9.5
+    static let iconRegular: CGFloat = 10.5
+    static let iconMedium: CGFloat = 12
 
     // MARK: - Monochrome Surfaces (Graphite / Charcoal / Deep Gray / Native Dark Material)
     static var cardFill: Color { .white.opacity(AppSettings.shared.translucentShade ? 0.065 : 0.05) }
@@ -80,15 +80,15 @@ enum UI {
     static let timer = Color(red: 1.00, green: 0.62, blue: 0.04)
 
     // MARK: - Typography Scale
-    static let windowTitle: Font = .system(size: 15, weight: .semibold, design: .rounded)
-    static let sectionTitle: Font = .system(size: 9.5, weight: .semibold)
-    static let controlLabel: Font = .system(size: 11.5, weight: .medium)
-    static let controlSubLabel: Font = .system(size: 10, weight: .regular)
-    static let metaFont: Font = .system(size: 9.5, weight: .medium)
+    static let windowTitle: Font = .system(size: 13, weight: .semibold, design: .rounded)
+    static let sectionTitle: Font = .system(size: 8.5, weight: .semibold)
+    static let controlLabel: Font = .system(size: 10.5, weight: .medium)
+    static let controlSubLabel: Font = .system(size: 9, weight: .regular)
+    static let metaFont: Font = .system(size: 9, weight: .medium)
 
-    static func title(_ size: CGFloat = 12.5) -> Font { .system(size: size, weight: .semibold) }
-    static func body(_ size: CGFloat = 11) -> Font { .system(size: size, weight: .regular) }
-    static func caption(_ size: CGFloat = 9.5) -> Font { .system(size: size, weight: .medium) }
+    static func title(_ size: CGFloat = 11.5) -> Font { .system(size: size, weight: .semibold) }
+    static func body(_ size: CGFloat = 10.5) -> Font { .system(size: size, weight: .regular) }
+    static func caption(_ size: CGFloat = 9) -> Font { .system(size: size, weight: .medium) }
     static func numeral(_ size: CGFloat) -> Font { .system(size: size, weight: .semibold, design: .rounded) }
     static let eyebrow: Font = sectionTitle
 
@@ -356,24 +356,24 @@ struct Eyebrow<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            switch mark {
-            case .symbol(let s):
-                Image(systemName: s)
-                    .font(.system(size: 10, weight: .semibold))
+            HStack(spacing: 5) {
+                switch mark {
+                case .symbol(let s):
+                    Image(systemName: s)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(UI.secondaryText)
+                        .frame(width: 12, height: 12)
+                case .image(let i):
+                    Image(nsImage: i)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 13, height: 13)
+                }
+                Text(title.uppercased())
+                    .font(UI.sectionTitle)
+                    .tracking(0.6)
                     .foregroundStyle(UI.secondaryText)
-                    .frame(width: 14, height: 14)
-            case .image(let i):
-                Image(nsImage: i)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 15, height: 15)
-            }
-            Text(title.uppercased())
-                .font(UI.sectionTitle)
-                .tracking(0.65)
-                .foregroundStyle(UI.secondaryText)
-                .lineLimit(1)
+                    .lineLimit(1)
             if let count, count > 1 {
                 Text("\(count)")
                     .font(.system(size: 9, weight: .semibold, design: .rounded))
@@ -413,29 +413,29 @@ struct ExpandableDisclosureRow: View {
             Feedback.tap()
             action()
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(isExpanded ? UI.primaryText : UI.secondaryText)
-                    .frame(width: 14)
+                    .frame(width: 12)
                 Text(title)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(isExpanded ? UI.primaryText : Color.white.opacity(0.78))
                     .lineLimit(1)
                 if let summary, !summary.isEmpty, !isExpanded {
                     Text("· \(summary)")
-                        .font(.system(size: 10, weight: .regular))
+                        .font(.system(size: 9.5, weight: .regular))
                         .foregroundStyle(UI.tertiaryText)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(isExpanded ? UI.primaryText : UI.secondaryText)
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3.5)
             .background(
                 hovering || isExpanded ? UI.tileFill : Color.clear,
                 in: RoundedRectangle(cornerRadius: UI.pillRadius, style: .continuous)
@@ -484,42 +484,45 @@ struct MonoSliderRow: View {
     @State private var dragging = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
                 Text(title.uppercased())
                     .font(UI.sectionTitle)
-                    .tracking(0.6)
+                    .tracking(0.55)
                     .foregroundStyle(UI.secondaryText)
                 Spacer()
                 Text("\(Int((min(max(value, 0), 1) * 100).rounded()))%")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(UI.primaryText.opacity(0.85))
+                    .foregroundStyle(UI.primaryText.opacity(0.84))
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: lowSymbol)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(UI.secondaryText)
-                    .frame(width: 13)
+                    .frame(width: 11)
 
                 GeometryReader { geo in
                     let w = max(1, geo.size.width)
                     let clamped = min(max(value, 0), 1)
                     let x = w * CGFloat(clamped)
-                    let barH: CGFloat = (hovering || dragging) && !disabled ? 5.5 : 3.5
+                    let barH: CGFloat = (hovering || dragging) && !disabled ? 5.5 : 4
                     ZStack(alignment: .leading) {
-                        Capsule().fill(UI.track).frame(height: barH)
+                        Capsule()
+                            .fill(UI.track)
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5))
+                            .frame(height: barH)
                         Capsule().fill(UI.trackFill).frame(width: max(0, x), height: barH)
                         Circle()
                             .fill(Color.white)
-                            .frame(width: 11, height: 11)
-                            .offset(x: min(max(0, x - 5.5), w - 11))
+                            .frame(width: 10, height: 10)
+                            .offset(x: min(max(0, x - 5), w - 10))
                             .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
                             .opacity((hovering || dragging) && !disabled ? 1 : 0)
                     }
                     .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle().inset(by: -6))
+                    .contentShape(Rectangle().inset(by: -5))
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { drag in
@@ -530,14 +533,14 @@ struct MonoSliderRow: View {
                             .onEnded { _ in dragging = false }
                     )
                 }
-                .frame(height: 14)
+                .frame(height: 12)
                 .onHover { hovering = $0 }
                 .animation(UI.smoothTransition, value: hovering)
 
                 Image(systemName: highSymbol)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(UI.secondaryText)
-                    .frame(width: 13)
+                    .frame(width: 11)
             }
         }
         .opacity(disabled ? 0.42 : 1)
@@ -567,31 +570,32 @@ struct ControlModule: View {
             Feedback.tap()
             action()
         } label: {
-            HStack(spacing: 8) {
+            let showTrailingDetail = status != "On" && status != "Off" && !status.isEmpty
+            HStack(spacing: 6.5) {
                 Image(systemName: symbol)
-                    .font(.system(size: UI.iconRegular, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(iconForeground)
-                    .frame(width: 26, height: 26)
+                    .frame(width: 20, height: 20)
                     .background(iconBackground, in: Circle())
-                VStack(alignment: .leading, spacing: 0.5) {
-                    Text(title)
-                        .font(UI.controlLabel)
-                        .foregroundStyle(on ? UI.primaryText : Color.white.opacity(0.84))
-                        .lineLimit(1)
+                Text(title)
+                    .font(UI.controlLabel)
+                    .foregroundStyle(on ? UI.primaryText : Color.white.opacity(0.80))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if showTrailingDetail {
                     Text(status)
                         .font(UI.controlSubLabel)
                         .foregroundStyle(statusForeground)
                         .lineLimit(1)
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 6.5)
             .frame(maxWidth: .infinity)
             .frame(height: UI.toggleHeight)
             .background(tileBackground, in: RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous)
-                    .strokeBorder(tileBorder, lineWidth: 0.7)
+                    .strokeBorder(tileBorder, lineWidth: 0.65)
             )
             .contentShape(RoundedRectangle(cornerRadius: UI.tileRadius, style: .continuous))
         }
