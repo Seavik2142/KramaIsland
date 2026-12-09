@@ -835,10 +835,10 @@ struct ShadeContent: View {
             IconButton(
                 symbol: "arrow.clockwise",
                 size: UI.compactButtonSize,
-                help: "Sync active notifications from macOS Notification Center"
+                help: "Check macOS Notification Center for new notifications"
             ) {
                 Feedback.tap()
-                state.refreshNotifications(resetDismissed: true)
+                state.refreshNotifications(resetDismissed: false)
             }
         }
         .islandCard(padding: 7)
@@ -1784,9 +1784,9 @@ struct NotificationHubSection: View {
                     Spacer(minLength: 4)
                 }
 
-                IconButton(symbol: "arrow.clockwise", size: 18, help: "Sync with macOS Notification Center") {
+                IconButton(symbol: "arrow.clockwise", size: 18, help: "Check for new notifications") {
                     Feedback.tap()
-                    state.refreshNotifications(resetDismissed: true)
+                    state.refreshNotifications(resetDismissed: false)
                 }
 
                 Button {

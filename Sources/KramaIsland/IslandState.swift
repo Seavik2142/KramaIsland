@@ -45,7 +45,8 @@ final class IslandState: ObservableObject {
     @Published private(set) var isBannerHovered = false
     @Published private(set) var latest: NotchNotification? { didSet { refreshLayout() } }
     @Published private(set) var recent: [NotchNotification] = [] { didSet { refreshLayout() } }
-    @Published private(set) var dismissed: Set<String> = [] { didSet { refreshLayout() } }
+    @Published private(set) var dismissed: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "dismissedNotificationIDs") ?? []) { didSet { refreshLayout() } }
+    @Published private(set) var notificationsClearedBefore: Double = UserDefaults.standard.double(forKey: "notificationsClearedBefore") { didSet { refreshLayout() } }
     @Published var selectedNotificationCategory: NotchNotification.Category? = nil
     @Published private(set) var hint: IslandHint? { didSet { refreshLayout() } }
     @Published private(set) var activity: LiveActivity? { didSet { refreshLayout() } }
@@ -535,7 +536,12 @@ final class IslandState: ObservableObject {
         guard settings.notificationsEnabled else { return [] }
         let muted = settings.mutedNotificationAppIDs
         return recent
-            .filter { !dismissed.contains($0.id) && !muted.contains($0.bundleID) && !muted.contains($0.appName.lowercased()) }
+            .filter {
+                !dismissed.contains($0.id)
+                    && $0.date.timeIntervalSinceReferenceDate > notificationsClearedBefore
+                    && !muted.contains($0.bundleID)
+                    && !muted.contains($0.appName.lowercased())
+            }
             .sorted { $0.date > $1.date }
     }
 
@@ -569,7 +575,8 @@ final class IslandState: ObservableObject {
 
     var footerNotification: NotchNotification? {
         guard settings.notificationsEnabled, let latest, !dismissed.contains(latest.id),
-              Date().timeIntervalSince(latest.date) < Self.recentLifetime else { return nil }
+              latest.date.timeIntervalSinceReferenceDate > notificationsClearedBefore,
+              Date().timeIntervalSinceReferenceDate - latest.date.timeIntervalSinceReferenceDate < Self.recentLifetime else { return nil }
         return latest
     }
 
@@ -577,6 +584,8 @@ final class IslandState: ObservableObject {
         if resetDismissed {
             let activeIDs = Set(history.map(\.id))
             dismissed.subtract(activeIDs)
+            notificationsClearedBefore = 0
+            persistDismissedNotifications()
         }
         // Keep live-captured AX banners from this session while reconciling SQLite history cleanly
         // so removed/cleared macOS Notification Center alerts stay accurate and nothing duplicates.
@@ -975,6 +984,7 @@ final class IslandState: ObservableObject {
             _ = dismissed.insert(note.id)
             if latest?.id == note.id { latest = nil }
         }
+        persistDismissedNotifications()
     }
 
     func dismissGroup(_ group: NotificationGroup) {
@@ -982,19 +992,34 @@ final class IslandState: ObservableObject {
             dismissed.formUnion(group.notes.map(\.id))
             if let latest, group.notes.contains(where: { $0.id == latest.id }) { self.latest = nil }
         }
+        persistDismissedNotifications()
     }
 
     func clearAll() {
         bannerTimer?.cancel()
         bannerQueue.removeAll()
         bannerQueueCount = 0
+        let newestTimestamp = recent.map { $0.date.timeIntervalSinceReferenceDate }.max() ?? 0
+        let cutoff = max(Date().timeIntervalSinceReferenceDate, newestTimestamp)
         withAnimation(Motion.quick) {
             dismissed.formUnion(recent.map(\.id))
+            notificationsClearedBefore = cutoff
             latest = nil
             banner = nil
             selectedNotificationCategory = nil
         }
+        persistDismissedNotifications()
         Feedback.tap()
+    }
+
+    private func persistDismissedNotifications() {
+        if dismissed.count > 500 {
+            // Keep the active IDs plus a bounded recent set so UserDefaults stays tiny.
+            let active = Set(recent.map(\.id))
+            dismissed = dismissed.intersection(active)
+        }
+        UserDefaults.standard.set(Array(dismissed), forKey: "dismissedNotificationIDs")
+        UserDefaults.standard.set(notificationsClearedBefore, forKey: "notificationsClearedBefore")
     }
 
     func clearLatest() { if let latest { dismiss(latest) } }
