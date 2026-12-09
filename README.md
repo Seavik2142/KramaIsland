@@ -4,7 +4,7 @@
   <p><strong>A native, 120 fps Dynamic Island for macOS — media, volume, window tiling, notifications, clipboard &amp; launcher in one seamless obsidian surface.</strong></p>
 
   <p>
-    <a href="https://github.com/Seavik2142/KramaIsland/releases"><img src="https://img.shields.io/badge/version-1.6.6-0A84FF?style=flat-square" alt="Version 1.6.6" /></a>
+    <a href="https://github.com/Seavik2142/KramaIsland/releases"><img src="https://img.shields.io/badge/version-1.6.10-0A84FF?style=flat-square" alt="Version 1.6.10" /></a>
     <img src="https://img.shields.io/badge/macOS-13.0%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+" />
     <img src="https://img.shields.io/badge/architecture-Apple%20Silicon-111827?style=flat-square" alt="Apple Silicon" />
     <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
@@ -68,7 +68,7 @@ Built from scratch in **Swift, SwiftUI, AppKit, and CoreAudio** with zero extern
 - **Universal Notification Center & Native Banner Takeover** — Dual-engine capture (Notification Center SQLite/WAL + Live `NotificationCenterUI` Accessibility observer) mirrors alerts from all apps and browsers, automatically closes macOS's original top-right banners so only KramaIsland shows, detects 2FA/OTP verification codes with one-click Copy, extracts meeting links (`Join Meeting`), queues alert bursts (`+N`), and organizes alerts into a filterable, collapsible grouped Shade with per-app mute and privacy body redaction.
 - **Boot-Session Clipboard History** — Tracks your recent copied text with source app icons, skips password-manager concealed/transient items, persists across app restarts within the current boot (`kern.boottime`), and **automatically wipes history and pasteboard on shutdown/restart**.
 - **Raycast-Style Launcher (`⌥ Space`)** — Fuzzy app search with frequency ranking, Spotlight file search, safe recursive-descent calculator, unit converter (`5 km to mi`, `100 f in c`), clipboard search (`clip`), and system quick actions.
-- **Calendar, Pomodoro Timer, File Shelf & Camera Mirror** — One-click Join buttons for Zoom/Meet/Teams/Webex, countdown ring in the notch ears, drag-and-drop File Shelf with AirDrop, and instant Camera Mirror check before meetings.
+- **Calendar, Local Weather, Pomodoro Timer, File Shelf, Quick Notes & Camera Mirror** — One-click Join buttons for Zoom/Meet/Teams/Webex, permission-gated local forecast, countdown ring in the notch ears, drag-and-drop File Shelf with AirDrop, locally stored Quick Notes (`⌃⌥N`), and instant Camera Mirror check before meetings.
 - **Live Activities** — Charger plug/unplug & low-battery alerts (20/10/5%), AirPods/Bluetooth connect alerts with L/R/Case battery, active `~/Downloads` progress ring, and Shortcuts custom activities via JSON.
 
 ### Privacy-First Architecture & Very High Security Guard
@@ -106,13 +106,13 @@ To build a signed `.app` bundle and distributable `.dmg`:
 
 ```bash
 scripts/signing-identity.sh   # one-time setup: creates stable "KramaIsland Developer" cert
-scripts/make-dmg.sh 1.6.6    # builds dist/KramaIsland.app and dist/KramaIsland.dmg
+scripts/make-dmg.sh 1.6.10    # builds dist/KramaIsland.app and dist/KramaIsland.dmg
 ```
 
 To publish a new release so every user automatically receives an update alert:
 
 ```bash
-scripts/release.sh 1.6.6      # builds, signs, pushes, and publishes GitHub Release with DMG
+scripts/release.sh 1.6.10      # builds, signs, pushes, and publishes GitHub Release with DMG
 ```
 
 > **Tip:** To regenerate the app icon assets from `Resources/AppIcon-artwork.jpg`:

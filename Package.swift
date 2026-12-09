@@ -37,8 +37,14 @@ let package = Package(
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("SystemConfiguration"),
+                .linkedFramework("CoreLocation"),
                 .linkedFramework("UniformTypeIdentifiers"),
             ]
+        ),
+        .testTarget(
+            name: "KramaIslandTests",
+            dependencies: ["KramaIsland"],
+            path: "Tests/KramaIslandTests"
         ),
     ]
 )

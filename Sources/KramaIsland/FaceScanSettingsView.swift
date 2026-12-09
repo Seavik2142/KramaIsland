@@ -78,7 +78,7 @@ struct FaceScanSettingsView: View {
 
     private var ownerSummaryCard: some View {
         HStack(alignment: .center, spacing: 18) {
-            ownerDialEmblem
+            ownerEmblem
 
             VStack(alignment: .leading, spacing: 7) {
                 HStack(alignment: .center, spacing: 10) {
@@ -218,52 +218,11 @@ struct FaceScanSettingsView: View {
         return .secondary
     }
 
-    private var ownerDialEmblem: some View {
-        let activeTicks = engine.isEnrolled ? 48 : 0
-        let iconTint = !settings.faceScanEnabled
-            ? Color.white.opacity(0.35)
-            : (engine.isEnrolled ? emerald : sky)
-
-        return ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [Color(white: 0.14), Color(white: 0.04)],
-                        center: .center,
-                        startRadius: 4,
-                        endRadius: 40
-                    )
-                )
-                .frame(width: 74, height: 74)
-                .overlay(
-                    Circle().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
-                )
-
-            Image(systemName: "faceid")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(iconTint)
-
-            Canvas { ctx, size in
-                let c = CGPoint(x: size.width / 2, y: size.height / 2)
-                let count = 48
-                for i in 0..<count {
-                    let a = (Double(i) / Double(count)) * 2.0 * .pi - .pi / 2
-                    let lit = settings.faceScanEnabled && i < activeTicks
-                    let r0: CGFloat = 40.5
-                    let r1: CGFloat = lit ? 45.5 : 44.0
-                    var p = Path()
-                    p.move(to: CGPoint(x: c.x + CGFloat(cos(a)) * r0, y: c.y + CGFloat(sin(a)) * r0))
-                    p.addLine(to: CGPoint(x: c.x + CGFloat(cos(a)) * r1, y: c.y + CGFloat(sin(a)) * r1))
-                    ctx.stroke(
-                        p,
-                        with: .color(lit ? emerald.opacity(0.92) : Color.primary.opacity(0.14)),
-                        style: StrokeStyle(lineWidth: lit ? 1.8 : 1.15, lineCap: .round)
-                    )
-                }
-            }
-            .frame(width: 94, height: 94)
-        }
-        .frame(width: 94, height: 94)
+    private var ownerEmblem: some View {
+        FaceScanGlyph(engine: engine, size: 45)
+            .frame(width: 72, height: 72)
+            .background(Color(white: 0.075), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .opacity(settings.faceScanEnabled ? 1 : 0.55)
     }
 
     /// Clean Apple Face ID-inspired 360° head-control camera setup stage.
@@ -433,21 +392,21 @@ struct FaceScanSettingsView: View {
         .padding(.vertical, 6)
     }
 
-    // MARK: - Section 1: Unlock & Wake
+    // MARK: - Section 1: Wake & Privacy Shield
 
     private var unlockWakeSection: some View {
-        SettingSection("Unlock & Wake") {
+        SettingSection("Wake & Privacy Shield") {
             SettingRow(
-                symbol: "laptopcomputer", tint: .indigo,
-                title: "Face-unlock on sleep, wake & lid open",
-                subtitle: "Shields displays on sleep or lid close and unlocks hands-free with Face Scan when opened"
+                symbol: "lock.shield", tint: .indigo,
+                title: "Privacy Shield after sleep & lid close",
+                subtitle: "Shows the in-app shield when your Mac wakes; Face Scan can dismiss it after macOS unlocks"
             ) {
                 HStack(spacing: 8) {
-                    Button("Lock Screen…") {
+                    Button("Lock Screen Settings…") {
                         PrivacyPane.open(PrivacyPane.lockScreen)
                     }
                     .controlSize(.small)
-                    .help("Set macOS password delay to 1 min+ for hands-free Face Scan right when you open your lid")
+                    .help("Review your macOS password and Touch ID lock settings")
                     Toggle(
                         "",
                         isOn: protectedToggleBinding(
@@ -467,7 +426,7 @@ struct FaceScanSettingsView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.top, 1.5)
-                    Text("macOS does not allow third-party apps to draw or scan on Apple’s native Password/Touch ID Lock Screen. To unlock with KramaIsland Face Scan on every sleep or lid open, click Lock Screen… and set \"Require password after screen saver begins or display is turned off\" to 1 hour or Never (KramaIsland will still lock macOS natively after 3 unrecognized face attempts).")
+                    Text("macOS requires its own password or Touch ID at the native Lock Screen. Face Scan can dismiss KramaIsland’s Privacy Shield only after macOS has returned to your session; it cannot bypass or replace the system lock. Keep your normal macOS password requirement enabled.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineSpacing(1.5)
@@ -526,7 +485,7 @@ struct FaceScanSettingsView: View {
                     symbol: "lock.shield", tint: .secondary,
                     title: "Lock action",
                     subtitle: settings.faceScanAwayLockMode == "shield"
-                        ? "Uses Privacy Shield so Face Scan unlocks hands-free when you return"
+                        ? "Uses the in-app Privacy Shield; macOS login still requires your normal authentication"
                         : "Locks macOS natively requiring Touch ID or password"
                 ) {
                     Picker("", selection: $settings.faceScanAwayLockMode) {
@@ -541,8 +500,8 @@ struct FaceScanSettingsView: View {
             SettingDivider()
             SettingRow(
                 symbol: "lock.shield.fill", tint: emerald,
-                title: "MacBook Privacy Shield (⌃⌥L)",
-                subtitle: "Press ⌃⌥L anytime to lock all displays with Dynamic Island + Face Scan or Touch ID"
+                title: "Privacy Shield (⌃⌥L)",
+                subtitle: "Covers displays inside your current macOS session; use macOS Lock Screen for system-level protection"
             ) {
                 Button("Lock Now") {
                     engine.activatePrivacyShield()
@@ -579,7 +538,7 @@ struct FaceScanSettingsView: View {
                 symbol: "exclamationmark.shield.fill", tint: .red,
                 title: "Auto-lock on unrecognized face",
                 subtitle: engine.isEnrolled
-                    ? "Locks macOS after 3 failed attempts if an unauthorized person tries to unlock"
+                    ? "Invokes the configured lock action after 3 failed face checks"
                     : "Set up Face Scan above to enable owner matching",
                 isOn: protectedToggleBinding(
                     for: \.faceScanLockOnIntruder,

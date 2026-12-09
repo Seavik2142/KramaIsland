@@ -42,6 +42,10 @@
 	<string>KramaIsland uses the camera on-device for Face Scan verification, Away Auto-Lock presence checks, and the quick Camera Mirror before calls. No photos or videos are ever stored or uploaded.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>KramaIsland shows an indicator when the microphone is in use.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>KramaIsland uses your location only when you open Local Weather to show a forecast in the island.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>KramaIsland uses your location only when you open Local Weather to show a forecast in the island.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>KramaIsland shows AirPods and other Bluetooth devices connecting, with their battery level.</string>
 </dict>

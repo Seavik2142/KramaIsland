@@ -187,7 +187,9 @@ final class MediaController: ObservableObject {
     func start() {
         queue.async { [self] in
             let t = DispatchSource.makeTimerSource(queue: queue)
-            t.schedule(deadline: .now(), repeating: 1.0)
+            // Media metadata does not need a 1 Hz AppleScript walk across every open browser tab.
+            // Transport commands still trigger an immediate follow-up poll below.
+            t.schedule(deadline: .now(), repeating: 2.0, leeway: .milliseconds(250))
             t.setEventHandler { [weak self] in self?.poll() }
             t.resume()
             timer = t

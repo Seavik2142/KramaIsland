@@ -35,11 +35,12 @@ final class SettingsWindowController {
         if let tab { SettingsRouter.shared.tab = tab }
         if window == nil {
             let w = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 740, height: 560),
-                styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+                contentRect: NSRect(x: 0, y: 0, width: 880, height: 660),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
             )
+            w.minSize = NSSize(width: 760, height: 560)
             w.title = "KramaIsland Settings"
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
@@ -92,7 +93,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "Island sizing, startup behavior, global shortcut, window tiling, and appearance."
         case .mouseSound: return "Studio-crafted acoustic feedback for left and right clicks with independent tone control."
-        case .faceScan: return "On-device biometric recognition, Privacy Shield, and hands-free MacBook unlock."
+        case .faceScan: return "On-device face verification, Privacy Shield, and Touch ID or password fallback."
         case .security: return "On-device file threat scanning, persistence guard, remote intrusion monitor, and macOS posture."
         case .modules: return "Live activities, notification capture, volume & battery alerts, and shade widgets."
         case .visibility: return "Display placement, Quiet Mode, breakthrough alerts, and full-screen auto-hide."
@@ -177,7 +178,8 @@ struct SettingsView: View {
             Divider()
             detailCanvas
         }
-        .frame(width: 740, height: 560)
+        .frame(minWidth: 760, minHeight: 560)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             accent = Theme.accent
             launchAtLogin = LaunchAtLogin.isEnabled
@@ -211,12 +213,10 @@ struct SettingsView: View {
                     .resizable()
                     .interpolation(.high)
                     .frame(width: 36, height: 36)
-                    .shadow(color: .black.opacity(0.25), radius: 5, y: 2)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("KramaIsland")
                         .font(.system(size: 13.5, weight: .bold))
                     HStack(spacing: 5) {
-                        Circle().fill(Color.green).frame(width: 6, height: 6)
                         Text("v\(Updater.currentVersion)")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
@@ -249,7 +249,7 @@ struct SettingsView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
         }
-        .frame(width: 204)
+        .frame(width: 216)
         .frame(maxHeight: .infinity)
         .background(SidebarBackdrop())
     }
@@ -262,9 +262,9 @@ struct SettingsView: View {
             HStack(spacing: 9) {
                 Image(systemName: pane.symbol)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(selected ? pane.tint : .secondary)
                     .frame(width: 22, height: 22)
-                    .background(pane.tint.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(selected ? pane.tint.opacity(0.14) : Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 Text(pane.sidebarTitle)
                     .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? .primary : .secondary)
@@ -280,7 +280,7 @@ struct SettingsView: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .background(
-                selected ? Color.primary.opacity(0.10) : Color.clear,
+                selected ? Color.primary.opacity(0.07) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -292,13 +292,21 @@ struct SettingsView: View {
 
     private var detailCanvas: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(activePane.title)
-                        .font(.system(size: 20, weight: .bold))
-                    Text(activePane.subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: activePane.symbol)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(activePane.tint)
+                        .frame(width: 38, height: 38)
+                        .background(activePane.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(activePane.title)
+                            .font(.system(size: 21, weight: .semibold))
+                        Text(activePane.subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.top, 2)
 
@@ -314,7 +322,7 @@ struct SettingsView: View {
                 case .about: aboutPane
                 }
             }
-            .padding(.horizontal, 26)
+            .padding(.horizontal, 28)
             .padding(.top, 24)
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -541,6 +549,7 @@ struct SettingsView: View {
         .onChange(of: settings.bluetoothEnabled) { _ in NotificationCenter.default.post(name: .notchModulesChanged, object: nil) }
         .onChange(of: settings.batteryAlertsEnabled) { _ in NotificationCenter.default.post(name: .notchModulesChanged, object: nil) }
         .onChange(of: settings.calendarEnabled) { _ in NotificationCenter.default.post(name: .notchModulesChanged, object: nil) }
+        .onChange(of: settings.weatherEnabled) { _ in NotificationCenter.default.post(name: .notchModulesChanged, object: nil) }
         .onChange(of: settings.indicatorsEnabled) { _ in NotificationCenter.default.post(name: .notchModulesChanged, object: nil) }
         .onDisappear { MouseSoundController.shared.clearPreviewHover() }
     }
@@ -873,6 +882,13 @@ struct SettingsView: View {
                 title: "Next calendar event",
                 subtitle: "Upcoming meeting with one-click Join for Zoom, Meet, and Teams",
                 isOn: $settings.calendarEnabled
+            )
+            SettingDivider()
+            SettingToggleRow(
+                symbol: "cloud.sun.fill", tint: .blue,
+                title: "Local Weather",
+                subtitle: "Hourly forecast in the Shade; asks macOS for location only when opened",
+                isOn: $settings.weatherEnabled
             )
             SettingDivider()
             SettingToggleRow(
@@ -1508,7 +1524,7 @@ struct SettingsView: View {
 
         let presets: [(String, Double, Double, Double, Double)] = [
             ("Mini", 400, 340, 0, 0),
-            ("Compact", 548, 296, 0, 0),
+            ("Compact", Double(IslandLayout.defaultShadeWidth), Double(IslandLayout.defaultShadeHeight), 0, 0),
             ("Balanced", 620, 340, 0, 0),
             ("Wide", 720, 410, 24, 2),
         ]
@@ -2078,10 +2094,9 @@ struct SettingSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title.uppercased())
-                .font(.system(size: 10.5, weight: .semibold))
-                .tracking(0.6)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
             VStack(spacing: 0) {
@@ -2115,10 +2130,10 @@ struct SettingRow<Trailing: View>: View {
                 .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -2127,7 +2142,7 @@ struct SettingRow<Trailing: View>: View {
             trailing()
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 11)
     }
 }
 

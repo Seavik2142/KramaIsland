@@ -12,8 +12,10 @@ struct ShadeContent: View {
     @ObservedObject var settings = AppSettings.shared
     @ObservedObject var updater = Updater.shared
     @ObservedObject var shelf: ShelfStore
+    @ObservedObject var notes: QuickNotesStore
     @ObservedObject var clipboard: ClipboardHistory
     @ObservedObject var calendar: CalendarModule
+    @ObservedObject var weather: WeatherModule
     @ObservedObject var faceScan: FaceScanEngine
     @ObservedObject var status: SystemStatus
     @ObservedObject var notificationWatcher: NotificationWatcher
@@ -24,11 +26,13 @@ struct ShadeContent: View {
     @ObservedObject private var quickFiles = QuickFilesStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Namespace private var navigationMotion
     @State private var now = Date()
     @State private var copied: String?
     @State private var resizeHovering = false
     @State private var resizeStartSize: CGSize?
-    @State private var contentHeight: CGFloat = 300
+    @State private var contentHeight: CGFloat = 144
+    @State private var showWidgets = false
     @State private var showBatteryDetails = false
     @State private var showMoreControls = false
     @State private var showBluetoothDevices = false
@@ -37,8 +41,10 @@ struct ShadeContent: View {
     init(state: IslandState) {
         self.state = state
         self.shelf = state.shelf
+        self.notes = state.notes
         self.clipboard = state.clipboard
         self.calendar = state.calendar
+        self.weather = state.weather
         self.faceScan = state.faceScan
         self.status = state.status
         self.notificationWatcher = state.notificationWatcher
@@ -49,7 +55,9 @@ struct ShadeContent: View {
     }
 
     private var availableTabs: [ShadeTab] {
-        var tabs: [ShadeTab] = [.controls, .shelf]
+        var tabs: [ShadeTab] = [.controls]
+        if settings.calendarEnabled { tabs.append(.calendar) }
+        tabs += [.shelf, .notes]
         if settings.notificationsEnabled { tabs.append(.notifications) }
         return tabs
     }
@@ -68,62 +76,59 @@ struct ShadeContent: View {
         let activeLayout = state.layout(for: activeDisplayID)
         let activeSize = settings.sizeProfile(forDisplayID: activeDisplayID)
         let bodyW = activeLayout.bodyWidth(activeGeo)
-        let isHorizontal = bodyW >= 480
+        let isHorizontal = bodyW >= 500
         let scrollH = activeLayout.shadeScrollHeight(activeGeo)
         let isTallerThanDefault = activeSize.clampedHeight > IslandLayout.defaultShadeHeight + 1
+        let layout = isHorizontal ? AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+                                  : AnyLayout(VStackLayout(spacing: 8))
+        let transition: AnyTransition = reduceMotion || Motion.reduce
+            ? .opacity : .opacity.combined(with: .offset(y: 6))
 
-        VStack(spacing: 6) {
-            headerBar(isHorizontal: isHorizontal)
-
-            if !isHorizontal, availableTabs.count > 1 {
-                tabSegmentedBar
-            }
-
-            ScrollView {
-                Group {
-                    switch effectiveTab {
-                    case .controls:
-                        controlsWorkspace(isHorizontal: isHorizontal)
-                    case .shelf:
-                        shelfAndClipboardWorkspace(isHorizontal: isHorizontal)
-                    case .notifications:
-                        notificationsWorkspace(isHorizontal: isHorizontal)
+        layout {
+            VStack(spacing: 8) {
+                if effectiveTab != .calendar { headerBar }
+                ScrollView {
+                    Group {
+                        switch effectiveTab {
+                        case .controls:
+                            controlsWorkspace(isHorizontal: isHorizontal)
+                        case .calendar:
+                            CalendarWorkspace(module: calendar, isHorizontal: bodyW >= 560)
+                        case .shelf:
+                            shelfAndClipboardWorkspace(isHorizontal: bodyW >= 560)
+                        case .notes:
+                            QuickNotesWorkspace(store: notes, isHorizontal: bodyW >= 560)
+                        case .notifications:
+                            notificationsWorkspace(isHorizontal: isHorizontal)
+                        }
                     }
+                    .id(effectiveTab)
+                    .padding(.bottom, 1)
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear
+                                .onAppear { contentHeight = proxy.size.height }
+                                .onChange(of: proxy.size.height) { contentHeight = $0 }
+                        }
+                    )
+                    .transition(transition)
                 }
-                .padding(.bottom, 1)
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear
-                            .onAppear { contentHeight = proxy.size.height }
-                            .onChange(of: proxy.size.height) { contentHeight = $0 }
-                    }
-                )
-                .animation(transitionAnimation, value: effectiveTab)
+                .frame(height: isTallerThanDefault ? scrollH : min(scrollH, max(100, contentHeight)))
+                .animation(reduceMotion || Motion.reduce ? nil : .easeOut(duration: 0.22), value: contentHeight)
+                .scrollIndicators(.never)
             }
-            .frame(height: isTallerThanDefault ? scrollH : min(scrollH, max(120, contentHeight)))
-            .scrollIndicators(.never)
+            .frame(maxWidth: .infinity)
+            navigationBar(vertical: isHorizontal)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 11)
         .padding(.top, 2)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity)
         .foregroundStyle(UI.primaryText)
         .overlay(alignment: .bottomTrailing) { resizeGrip }
         .onReceive(clock) { now = $0 }
-        .onAppear {
-            brightness.refresh()
-            keyboardLight.refresh()
-            bluetooth.refresh()
-            state.volume.refreshAudioDevices()
-            quickFiles.refresh()
-            if effectiveTab == .notifications { state.refreshNotifications() }
-            if showMoreControls { networkVPN.startLive() }
-        }
-        .onChange(of: state.shadeTab) { tab in
-            if tab == .notifications {
-                state.refreshNotifications()
-            }
-        }
+        .onAppear { refreshVisibleTab(effectiveTab) }
+        .onChange(of: effectiveTab) { tab in refreshVisibleTab(tab) }
         .onChange(of: showMoreControls) { expanded in
             if expanded {
                 brightness.refresh()
@@ -139,34 +144,37 @@ struct ShadeContent: View {
         }
     }
 
+    private func refreshVisibleTab(_ tab: ShadeTab) {
+        if tab != .controls { networkVPN.stopLive() }
+        switch tab {
+        case .controls:
+            brightness.refresh()
+            keyboardLight.refresh()
+            bluetooth.refresh()
+            state.volume.refreshAudioDevices()
+            if showMoreControls { networkVPN.startLive() }
+        case .shelf: quickFiles.refresh()
+        case .notifications: state.refreshNotifications()
+        case .calendar, .notes: break
+        }
+    }
+
     // MARK: - Compact Native Header
 
-    private func headerBar(isHorizontal: Bool) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(now, format: .dateTime.hour().minute())
-                    .font(UI.windowTitle)
-                    .tracking(-0.2)
-                    .monospacedDigit()
-                    .foregroundStyle(UI.primaryText)
-                Text(now, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(UI.secondaryText)
-                    .lineLimit(1)
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            Button { state.closeShade() } label: {
+                Text(tabTitle(effectiveTab))
+                    .font(.system(size: 17, weight: .semibold))
             }
-            .contentShape(Rectangle())
-            .onTapGesture { state.closeShade() }
-            .help("Click to collapse Control Center")
-            .accessibilityLabel("Collapse Control Center")
-
-            if isHorizontal, availableTabs.count > 1 {
-                Spacer(minLength: 4)
-                tabSegmentedBar
-                Spacer(minLength: 4)
-            } else {
-                Spacer(minLength: 4)
-            }
-
+            .buttonStyle(MonoPressableButtonStyle())
+            .help("Collapse the island")
+            Spacer()
+            Text(now, format: .dateTime.hour().minute())
+                .font(UI.caption(11))
+                .monospacedDigit()
+                .fixedSize()
+                .foregroundStyle(UI.secondaryText)
             HStack(spacing: 5) {
                 if let release = updater.available {
                     PillButton(
@@ -239,36 +247,24 @@ struct ShadeContent: View {
         .accessibilityLabel("Power options")
     }
 
-    private var tabSegmentedBar: some View {
-        HStack(spacing: 2) {
-            ForEach(availableTabs) { tab in
-                tabSegmentButton(tab)
-            }
+    private func navigationBar(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
+        return layout {
+            ForEach(availableTabs) { tab in tabSegmentButton(tab) }
         }
-        .padding(2)
-        .background(Color.white.opacity(0.055), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.65))
+        .padding(3)
+        .background(Color.white.opacity(0.045), in: Capsule())
     }
 
     private func tabSegmentButton(_ tab: ShadeTab) -> some View {
         let selected = effectiveTab == tab
-        let badgeCount: Int = {
-            switch tab {
-            case .controls:      return 0
-            case .shelf:         return shelf.items.count
-            case .notifications: return state.unreadCount
-            }
-        }()
-        let pillFill: Color = selected ? Color.white.opacity(0.16) : .clear
-        let pillBorder: Color = selected ? Color.white.opacity(0.18) : .clear
-        let badgeFill: Color = selected ? Color.white.opacity(0.90) : Color.white.opacity(0.14)
-        let badgeText: Color = selected ? UI.onActiveSurface : UI.primaryText
-
         let shortcutKey: KeyEquivalent = {
             switch tab {
             case .controls:      return "1"
+            case .calendar:      return "5"
             case .shelf:         return "2"
-            case .notifications: return "3"
+            case .notes:         return "3"
+            case .notifications: return "4"
             }
         }()
 
@@ -276,33 +272,22 @@ struct ShadeContent: View {
             Feedback.tap()
             withAnimation(transitionAnimation) { state.shadeTab = tab }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: tabSymbol(tab))
-                    .font(.system(size: 8.5, weight: .semibold))
-                Text(tabTitle(tab))
-                    .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
-                    .lineLimit(1)
-                    .fixedSize()
-                if tab != .controls, badgeCount > 0 {
-                    Text("\(badgeCount)")
-                        .font(.system(size: 8, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(badgeText)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 0.5)
-                        .background(badgeFill, in: Capsule())
-                } else if tab == .controls, state.timer.isActive {
-                    Circle()
-                        .fill(UI.primaryText)
-                        .frame(width: 4, height: 4)
+            Image(systemName: tabSymbol(tab))
+                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? UI.info : UI.secondaryText)
+                .frame(width: 30, height: 30)
+                .background {
+                    if selected {
+                        Circle().fill(UI.info.opacity(0.15))
+                            .matchedGeometryEffect(id: "tab", in: navigationMotion)
+                    }
                 }
-            }
-            .foregroundStyle(selected ? UI.primaryText : UI.secondaryText)
-            .padding(.horizontal, 7.5)
-            .frame(height: 19)
-            .background(pillFill, in: Capsule())
-            .overlay(Capsule().strokeBorder(pillBorder, lineWidth: 0.6))
-            .contentShape(Capsule())
+                .overlay(alignment: .topTrailing) {
+                    if tab == .notifications && state.unreadCount > 0 {
+                        Circle().fill(UI.info).frame(width: 5, height: 5).padding(3)
+                    }
+                }
+                .contentShape(Circle())
         }
         .buttonStyle(MonoPressableButtonStyle())
         .keyboardShortcut(shortcutKey, modifiers: [.command])
@@ -314,7 +299,9 @@ struct ShadeContent: View {
     private func tabTitle(_ tab: ShadeTab) -> String {
         switch tab {
         case .controls:      return "Controls"
+        case .calendar:      return "Calendar"
         case .shelf:         return "Shelf"
+        case .notes:         return "Notes"
         case .notifications: return "Inbox"
         }
     }
@@ -322,7 +309,9 @@ struct ShadeContent: View {
     private func tabSymbol(_ tab: ShadeTab) -> String {
         switch tab {
         case .controls:      return "slider.horizontal.3"
+        case .calendar:      return "calendar"
         case .shelf:         return "tray.full.fill"
+        case .notes:         return "note.text"
         case .notifications: return "bell.fill"
         }
     }
@@ -387,11 +376,21 @@ struct ShadeContent: View {
             } else if settings.volumeHUDEnabled {
                 ShadeVolumeCard(volume: state.volume)
             }
-            if settings.timerEnabled {
+            if settings.timerEnabled && state.timer.isActive {
                 TimerCard(engine: state.timer)
             }
-            if settings.calendarEnabled, calendar.next != nil || calendar.canAsk {
-                CalendarRow(calendar: calendar)
+            if settings.weatherEnabled || settings.timerEnabled || settings.calendarEnabled {
+                VStack(spacing: 8) {
+                    ExpandableDisclosureRow(symbol: "square.grid.2x2", title: "Widgets",
+                                            isExpanded: showWidgets, help: "Timer, calendar and weather") {
+                        withAnimation(transitionAnimation) { showWidgets.toggle() }
+                    }
+                    if showWidgets {
+                        if settings.timerEnabled && !state.timer.isActive { TimerCard(engine: state.timer) }
+                        if settings.calendarEnabled, calendar.next != nil || calendar.canAsk { CalendarRow(calendar: calendar) }
+                        if settings.weatherEnabled { WeatherCard(module: weather) }
+                    }
+                }
             }
         }
     }
@@ -503,23 +502,6 @@ struct ShadeContent: View {
 
                 Spacer(minLength: 3)
 
-                VStack(alignment: .trailing, spacing: 0.5) {
-                    if let maxCap = info.maxCapacityPercent {
-                        Text("\(maxCap)% Health")
-                            .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(maxCap < 80 ? UI.semanticWarning : UI.secondaryText)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.88)
-                    }
-                    if let cyc = info.cycleCount {
-                        Text("\(cyc) cycles")
-                            .font(.system(size: 8.5, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(UI.tertiaryText)
-                    }
-                }
-
                 IconButton(
                     symbol: showBatteryDetails ? "chevron.up" : "chevron.down",
                     size: UI.compactButtonSize,
@@ -539,6 +521,14 @@ struct ShadeContent: View {
             if showBatteryDetails {
                 VStack(alignment: .leading, spacing: 7) {
                     HairlineDivider()
+                    HStack(spacing: 6) {
+                        if let capacity = info.maxCapacityPercent {
+                            batterySpecPill(label: "Health", value: "\(capacity)%")
+                        }
+                        if let cycles = info.cycleCount {
+                            batterySpecPill(label: "Cycles", value: "\(cycles)")
+                        }
+                    }
                     HStack(spacing: 6) {
                         batterySpecPill(label: "Condition", value: info.condition)
                         if let w = info.adapterWatts, w > 0 {
@@ -600,11 +590,7 @@ struct ShadeContent: View {
         if compact {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
-                    Image(systemName: "faceid")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(UI.primaryText)
-                        .frame(width: 24, height: 24)
-                        .background(UI.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    FaceScanGlyph(engine: faceScan, size: 24)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Privacy Locked")
                             .font(UI.title(11))
@@ -638,11 +624,7 @@ struct ShadeContent: View {
             .islandCard(padding: UI.cardPadding)
         } else {
             HStack(spacing: 8) {
-                Image(systemName: "faceid")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(UI.primaryText)
-                    .frame(width: 26, height: 26)
-                    .background(UI.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                FaceScanGlyph(engine: faceScan, size: 26)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Private Content Locked")
                         .font(UI.title(11))
@@ -869,24 +851,14 @@ private struct QuickControlsSurface: View {
 
     private static let twoColumns = Array(repeating: GridItem(.flexible(), spacing: UI.gridGap), count: 2)
 
-    private var secondarySummary: String {
-        var parts: [String] = []
-        if security.unacknowledgedThreatCount > 0 {
-            parts.append("\(security.unacknowledgedThreatCount) Alert\(security.unacknowledgedThreatCount == 1 ? "" : "s")")
-        }
-        if bluetooth.isPoweredOn {
-            parts.append(bluetooth.connectedCount > 0 ? "BT \(bluetooth.connectedCount)" : "BT")
-        }
-        if volume.isMicMuted { parts.append("Mic Muted") }
-        parts.append("Shield")
-        parts.append("Network")
-        return parts.prefix(3).joined(separator: " · ")
+    private var secondarySummary: String? {
+        let alerts = security.unacknowledgedThreatCount
+        if alerts > 0 { return "\(alerts) \(alerts == 1 ? "alert" : "alerts")" }
+        return volume.isMicMuted ? "Mic muted" : nil
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Eyebrow(symbol: "switch.2", "Quick Controls")
-
             LazyVGrid(columns: Self.twoColumns, spacing: UI.gridGap) {
                 ControlModule(
                     symbol: dark ? "moon.stars.fill" : "sun.max.fill",
@@ -914,7 +886,7 @@ private struct QuickControlsSurface: View {
 
                 ControlModule(
                     symbol: "cup.and.saucer.fill",
-                    title: "Keep Awake",
+                    title: "Awake",
                     status: caffeine.isOn ? "On" : "Off",
                     on: caffeine.isOn,
                     help: "Prevent Mac display from sleeping"
@@ -933,28 +905,6 @@ private struct QuickControlsSurface: View {
                         SettingsWindowController.shared.show(tab: "visibility")
                     } else {
                         state.toggleQuiet()
-                    }
-                }
-
-                ControlModule(
-                    symbol: "camera.fill",
-                    title: "Mirror",
-                    status: state.showMirror ? "On" : "Off",
-                    on: state.showMirror,
-                    help: "Toggle inline live camera mirror preview"
-                ) {
-                    withAnimation(transitionAnimation) { state.showMirror.toggle() }
-                }
-
-                ControlModule(
-                    symbol: "moon.fill",
-                    title: "Focus",
-                    status: status.focusName ?? "Off",
-                    on: status.focusName != nil,
-                    help: status.focusName.map { "\($0) is active · Manage Focus" } ?? "Open macOS Focus settings"
-                ) {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.Focus-Settings.extension") {
-                        NSWorkspace.shared.open(url)
                     }
                 }
             }
@@ -991,6 +941,30 @@ private struct QuickControlsSurface: View {
 
     private var secondaryControlsBody: some View {
         VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: UI.gridGap) {
+                ControlModule(
+                    symbol: "camera.fill",
+                    title: "Mirror",
+                    status: state.showMirror ? "On" : "Off",
+                    on: state.showMirror,
+                    help: "Toggle inline live camera mirror preview"
+                ) {
+                    withAnimation(transitionAnimation) { state.showMirror.toggle() }
+                }
+
+                ControlModule(
+                    symbol: "moon.fill",
+                    title: "Focus",
+                    status: status.focusName ?? "Off",
+                    on: status.focusName != nil,
+                    help: status.focusName.map { "\($0) is active · Manage Focus" } ?? "Open macOS Focus settings"
+                ) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Focus-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+
             // Row 1: Bluetooth (power + device drawer chevron) & Hardware Microphone Mute
             HStack(spacing: UI.gridGap) {
                 bluetoothInlineTile
