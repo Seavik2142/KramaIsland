@@ -3,6 +3,15 @@ import IOKit
 import IOKit.ps
 
 enum Battery {
+    enum PowerState: String {
+        case charging = "Charging"
+        case full = "Fully Charged"
+        case hold = "Charging On Hold"
+        case connected = "Power Connected"
+        case lowPower = "Low Power Mode"
+        case battery = "On Battery"
+    }
+
     struct Info: Equatable {
         let percent: Int
         let charging: Bool              // actively drawing charge
@@ -19,27 +28,22 @@ enum Battery {
         let adapterWatts: Int?          // connected USB-C / MagSafe wattage (e.g. 67, 96, 140)
         let hasInternalBattery: Bool
 
-        var statusLabel: String {
-            if isCharged { return "Fully Charged" }
-            if charging { return "Charging" }
-            if isOptimizedHold { return "Charging On Hold" }
-            if isLowPowerMode { return "Low Power Mode" }
-            return "On Battery"
+        var powerState: PowerState {
+            guard onAC else { return isLowPowerMode ? .lowPower : .battery }
+            if isCharged { return .full }
+            if charging { return .charging }
+            return isOptimizedHold ? .hold : .connected
         }
 
         var detailText: String {
             var parts: [String] = []
             if onAC {
                 if let w = adapterWatts, w > 0 { parts.append("\(w)W Adapter") }
-                if isOptimizedHold {
-                    parts.append("Optimized Charging")
-                } else if let mins = timeToFullMinutes {
+                if powerState == .charging, let mins = timeToFullMinutes {
                     parts.append("\(Battery.formatMinutes(mins)) to full")
-                } else if isCharged {
-                    parts.append("Power Adapter")
                 }
+                if isLowPowerMode { parts.append("Low Power Mode") }
             } else {
-                if isLowPowerMode { parts.append("Low Power") }
                 if let mins = timeToEmptyMinutes {
                     parts.append("\(Battery.formatMinutes(mins)) left")
                 }

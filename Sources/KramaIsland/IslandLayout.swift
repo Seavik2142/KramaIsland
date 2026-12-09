@@ -24,6 +24,7 @@ enum IslandMode: Equatable {
 struct IslandLayout: Equatable {
     var mode: IslandMode = .collapsed
     var showsMedia = false     // expanded content includes the Now Playing card
+    var isBatteryAlert = false
     var showsFooter = false    // expanded content includes the recent-notification / hint line
     var compactEars = false    // compact state has something to show beside the notch
 
@@ -125,6 +126,7 @@ struct IslandLayout: Equatable {
         case .volume:
             return min(compactOpen, max(w + 180, 384))
         case .activity:
+            if isBatteryAlert { return min(maxScreenBody, max(w, 236)) }
             return min(compactOpen, max(w + 200, 384))
         case .securityAlert:
             return min(maxScreenBody, max(w + 236, 444))

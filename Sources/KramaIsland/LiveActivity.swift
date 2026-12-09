@@ -13,6 +13,7 @@ struct LiveActivity: Identifiable, Equatable {
     var subtitle: String
     var progress: Double?        // 0...1 draws a bar/ring; nil draws none
     var tint: Color
+    var batteryState: Battery.PowerState? = nil
     var image: NSImage? = nil
     /// Seconds before it auto-dismisses. 0 = long-running: shown as a HUD briefly, then as a
     /// small progress ring in the island's ears until it is dismissed or replaced.
@@ -20,7 +21,7 @@ struct LiveActivity: Identifiable, Equatable {
 
     static func == (a: LiveActivity, b: LiveActivity) -> Bool {
         a.id == b.id && a.title == b.title && a.subtitle == b.subtitle &&
-        a.progress == b.progress && a.symbol == b.symbol
+        a.progress == b.progress && a.symbol == b.symbol && a.batteryState == b.batteryState
     }
 }
 
@@ -131,6 +132,31 @@ struct ActivityHUD: View {
     }
 
     var body: some View {
+        if let state = activity.batteryState, let progress = activity.progress {
+            let percent = Int((progress * 100).rounded())
+            HStack(spacing: 8) {
+                BatteryGauge(percent: percent, state: state, tint: activity.tint, width: 27)
+                Text(activity.title)
+                    .font(UI.title(11.5))
+                    .lineLimit(1)
+                    .foregroundStyle(UI.primaryText)
+                Spacer(minLength: 2)
+                Text("\(percent)%")
+                    .font(UI.numeral(13))
+                    .monospacedDigit()
+                    .foregroundStyle(activity.tint)
+            }
+            .padding(.horizontal, 13)
+            .frame(height: 28)
+            .help(activity.subtitle)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(activity.title), \(percent) percent. \(activity.subtitle)")
+        } else {
+            standardHUD
+        }
+    }
+
+    private var standardHUD: some View {
         HStack(spacing: 11) {
             if let image = activity.image {
                 Image(nsImage: image)
@@ -138,59 +164,30 @@ struct ActivityHUD: View {
                     .interpolation(.high)
                     .frame(width: 30, height: 30)
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            } else if activity.kind == .battery {
-                Image(systemName: activity.symbol)
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(activity.tint == UI.semanticPositive ? Color.black : .white)
-                    .frame(width: 38, height: 26)
-                    .background(activity.tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(alignment: .trailing) {
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(activity.tint.opacity(0.85))
-                            .frame(width: 2.5, height: 7)
-                            .offset(x: 3)
-                    }
             } else {
                 IconBadge(symbol: activity.symbol, tint: activity.tint, size: 30)
             }
-            if activity.kind == .battery || activity.kind == .bluetooth, let p = activity.progress {
-                if activity.kind == .bluetooth {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(activity.title).font(UI.title(11.5)).lineLimit(1)
-                        Text(activity.subtitle).font(UI.body(9.5)).foregroundStyle(UI.secondaryText).lineLimit(1)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(activity.title).font(UI.title(11.5)).lineLimit(1)
-                        TrackBar(fraction: p, tint: activity.tint, height: 4).frame(width: 92)
-                    }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(activity.title).font(UI.title(activity.kind == .bluetooth && activity.progress != nil ? 11.5 : 12.5)).lineLimit(1)
+                if !activity.subtitle.isEmpty {
+                    Text(activity.subtitle).font(UI.body(activity.kind == .bluetooth && activity.progress != nil ? 9.5 : 10.5)).foregroundStyle(UI.secondaryText).lineLimit(1)
                 }
-                Spacer(minLength: 6)
-                if activity.kind == .bluetooth {
-                    HStack(spacing: 6) {
-                        TrackBar(fraction: p, tint: .white, height: 5).frame(width: 64)
-                        Text("\(Int((p * 100).rounded()))")
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(UI.primaryText)
-                        Text("%")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(UI.secondaryText)
-                    }
-                } else {
-                    Text("\(Int((p * 100).rounded()))%")
-                        .font(.system(size: 18, weight: .bold, design: .rounded))
+            }
+            Spacer(minLength: 6)
+            if activity.kind == .battery, let progress = activity.progress {
+                Text("\(Int((progress * 100).rounded()))%")
+                    .font(UI.numeral(18))
+                    .monospacedDigit()
+            } else if activity.kind == .bluetooth, let p = activity.progress {
+                HStack(spacing: 6) {
+                    TrackBar(fraction: p, tint: .white, height: 5).frame(width: 64)
+                    Text("\(Int((p * 100).rounded()))")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(activity.tint)
+                    Text("%")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(UI.secondaryText)
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(activity.title).font(UI.title(12.5)).lineLimit(1)
-                    if !activity.subtitle.isEmpty {
-                        Text(activity.subtitle).font(UI.body(10.5)).foregroundStyle(UI.secondaryText).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 6)
             }
             if isUpdateAlert {
                 HStack(spacing: 6) {

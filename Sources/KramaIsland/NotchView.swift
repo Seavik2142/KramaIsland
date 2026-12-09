@@ -179,7 +179,7 @@ struct NotchView: View {
 
         case .faceScan:
             VStack(spacing: 0) {
-                notchClearance(g)
+                if g.hasNotch { notchClearance(g) }
                 FaceScanView(engine: state.faceScan)
             }
             .islandBranch(.faceScan)
@@ -193,7 +193,7 @@ struct NotchView: View {
 
         case .activity:
             VStack(spacing: 0) {
-                notchClearance(g)
+                if !layout.isBatteryAlert || g.hasNotch { notchClearance(g) }
                 if let a = state.activity {
                     ActivityHUD(activity: a).id(a.id).transition(.opacity)
                 }
@@ -810,41 +810,30 @@ struct BatteryBadge: View {
 
     var body: some View {
         let info = status.battery
-        let tint: Color = {
-            if info.percent <= 20 && !info.onAC { return UI.semanticCritical }
-            if info.isLowPowerMode || (info.percent <= 30 && !info.onAC) { return UI.semanticWarning }
-            if info.onAC && info.percent < 100 { return UI.semanticPositive }
-            return UI.primaryText.opacity(0.86)
-        }()
-
-        Button {
-            PrivacyPane.open(PrivacyPane.battery)
-        } label: {
-            HStack(spacing: 4.5) {
-                Image(systemName: Self.symbol(percent: info.percent, onAC: info.onAC, isOptimizedHold: info.isOptimizedHold))
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(tint)
-                Text("\(info.percent)%")
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(info.percent <= 20 && !info.onAC ? UI.semanticCritical : UI.primaryText.opacity(0.90))
+        if info.hasInternalBattery {
+            Button {
+                PrivacyPane.open(PrivacyPane.battery)
+            } label: {
+                HStack(spacing: 5) {
+                    BatteryGauge(percent: info.percent, state: info.powerState, tint: info.gaugeTint(), width: 19)
+                    Text("\(info.percent)%")
+                        .font(UI.numeral(10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(UI.primaryText)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(UI.controlFill, in: Capsule())
             }
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(UI.controlFill, in: Capsule())
-            .overlay(
-                Capsule().strokeBorder(
-                    info.isLowPowerMode ? UI.semanticWarning.opacity(0.32) : Color.white.opacity(0.08),
-                    lineWidth: 0.65
-                )
-            )
+            .buttonStyle(MonoPressableButtonStyle())
+            .accessibilityLabel("Battery Settings")
+            .accessibilityValue("\(info.percent)%, \(info.powerState.rawValue)")
+            .help(tooltip(for: info))
         }
-        .buttonStyle(MonoPressableButtonStyle())
-        .help(tooltip(for: info))
     }
 
     private func tooltip(for info: Battery.Info) -> String {
-        var parts = ["\(info.statusLabel) · \(info.percent)%"]
+        var parts = ["\(info.powerState.rawValue) · \(info.percent)%"]
         if !info.detailText.isEmpty { parts.append(info.detailText) }
         if let maxCap = info.maxCapacityPercent {
             if let cyc = info.cycleCount {
@@ -856,16 +845,6 @@ struct BatteryBadge: View {
         return parts.joined(separator: " · ")
     }
 
-    static func symbol(percent: Int, onAC: Bool, isOptimizedHold: Bool = false) -> String {
-        if onAC { return isOptimizedHold ? "powerplug.fill" : "battery.100percent.bolt" }
-        switch percent {
-        case ..<10: return "battery.0percent"
-        case ..<35: return "battery.25percent"
-        case ..<60: return "battery.50percent"
-        case ..<85: return "battery.75percent"
-        default: return "battery.100percent"
-        }
-    }
 }
 
 /// Minimal monochrome glanceable footer shown inside the Hover Island when no media/timer/calendar

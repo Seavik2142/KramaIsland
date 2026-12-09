@@ -406,10 +406,11 @@ final class IslandState: ObservableObject {
             symbol: "battery.100percent.bolt",
             title: target >= 100 ? "Battery Full" : "Charge Target Reached",
             subtitle: target >= 100
-                ? "100% charged — ready to unplug charger"
-                : "\(target)% reached — ready to unplug charger",
+                ? "Ready to unplug"
+                : "\(target)% charge target",
             progress: Double(target) / 100.0,
             tint: UI.success,
+            batteryState: target >= 100 ? .full : .charging,
             duration: 6.5
         )
         activities.show(activity, bypassQuiet: true)
@@ -427,6 +428,7 @@ final class IslandState: ObservableObject {
             subtitle: critical ? "Connect charger now · 18m left" : "Plug in your MacBook charger · 42m left",
             progress: Double(level) / 100.0,
             tint: critical ? UI.danger : UI.warning,
+            batteryState: .battery,
             duration: 6.5
         )
         activities.show(activity, bypassQuiet: true)
@@ -440,9 +442,10 @@ final class IslandState: ObservableObject {
             kind: .battery,
             symbol: "bolt.fill",
             title: "Charging",
-            subtitle: "\(info.percent)% · Power connected",
+            subtitle: "Adapter connected",
             progress: Double(info.percent) / 100.0,
             tint: UI.success,
+            batteryState: .charging,
             duration: 4.5
         )
         activities.show(activity, bypassQuiet: true)
@@ -624,6 +627,7 @@ final class IslandState: ObservableObject {
 
     private func refreshLayout() {
         var l = IslandLayout()
+        l.isBatteryAlert = activity?.batteryState != nil
         let unreadEar = settings.notificationsEnabled && settings.notificationUnreadDot && hasNotifications
         let ears = (media != nil || timerActive || indicatorsOn || stickyActivity != nil || unreadEar)
             && !(isQuiet && settings.quietHidesEars)

@@ -2168,13 +2168,6 @@ private struct LiveBatteryStatusRow: View {
 
     var body: some View {
         let info = status.battery
-        let lpmYellow = Color(red: 0.92, green: 0.70, blue: 0.0)
-        let accent: Color = info.isLowPowerMode ? lpmYellow
-            : info.onAC ? .green
-            : info.percent <= 20 ? .red
-            : info.percent <= 30 ? .orange
-            : .green
-
         let healthSummary: String = {
             var parts: [String] = []
             parts.append(info.condition)
@@ -2184,41 +2177,33 @@ private struct LiveBatteryStatusRow: View {
             return parts.joined(separator: " · ")
         }()
 
-        HStack(spacing: 12) {
-            Image(systemName: BatteryBadge.symbol(percent: info.percent, onAC: info.onAC, isOptimizedHold: info.isOptimizedHold))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 28, height: 28)
-                .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text("MacBook Battery · \(info.percent)%")
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    HStack(spacing: 4.5) {
-                        Circle().fill(accent).frame(width: 6, height: 6)
-                        Text(info.statusLabel)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(accent)
+        if info.hasInternalBattery {
+            HStack(spacing: 12) {
+                BatteryGauge(percent: info.percent, state: info.powerState, tint: info.gaugeTint(neutral: .primary), width: 33)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text("\(info.percent)%")
+                            .font(UI.numeral(13))
+                            .monospacedDigit()
+                        Text(info.powerState.rawValue).font(UI.controlLabel)
                     }
+                    Text(healthSummary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(healthSummary)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
 
-            Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-            Button("Battery Settings…") {
-                PrivacyPane.open(PrivacyPane.battery)
+                Button("Battery Settings…") {
+                    PrivacyPane.open(PrivacyPane.battery)
+                }
+                .controlSize(.small)
+                .help("Open macOS System Settings ▸ Battery (Optimized Charging & Low Power Mode)")
             }
-            .controlSize(.small)
-            .help("Open macOS System Settings ▸ Battery (Optimized Charging & Low Power Mode)")
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 }
 
