@@ -49,7 +49,14 @@ struct NotchView: View {
         .padding(.horizontal, layout.shoulderRadius)
         .background {
             ZStack {
-                if usesGlassSurface {
+                if seasonal {
+                    Color.black
+                    if showsTrim {
+                        RadialGradient(colors: [.white.opacity(0.068), .clear],
+                                       center: ChristmasPalette.lightSource, startRadius: 0,
+                                       endRadius: layout.bodyWidth(g) * 0.48)
+                    }
+                } else if usesGlassSurface {
                     ZStack(alignment: .top) {
                         IslandGlassBackdrop()
                         Color.black.opacity(settings.translucentShade ? 0.64 : 0.84)
@@ -64,10 +71,6 @@ struct NotchView: View {
                 } else {
                     Color.black
                 }
-                if seasonal {
-                    LinearGradient(colors: [ChristmasPalette.fir.opacity(0.68), .clear, ChristmasPalette.fir.opacity(0.34)],
-                                   startPoint: .bottomLeading, endPoint: .topTrailing)
-                }
                 if showsTrim {
                     ChristmasTrim(notchWidth: g.hasNotch ? g.notchWidth : 0, notchHeight: g.notchHeight)
                         .id(layout.mode)
@@ -75,7 +78,7 @@ struct NotchView: View {
                 }
             }
         }
-        .environment(\.christmasAccent, seasonal ? ChristmasPalette.gold : nil)
+        .environment(\.christmasAccent, seasonal ? ChristmasPalette.silver : nil)
         .clipShape(shape)
         .overlay {
             if layout.mode == .securityAlert, let alert = state.securityAlert {
@@ -89,7 +92,7 @@ struct NotchView: View {
             } else if layout.mode != .collapsed && layout.mode != .compact {
                 IslandSurfaceBorderShape(radius: layout.cornerRadius, shoulder: layout.shoulderRadius)
                     .stroke(
-                        LinearGradient(colors: [(seasonal ? ChristmasPalette.gold : Color.white).opacity(seasonal ? 0.32 : (usesGlassSurface ? 0.16 : 0.05)), .white.opacity(0.08)],
+                        LinearGradient(colors: [Color.white.opacity(seasonal ? 0.18 : (usesGlassSurface ? 0.16 : 0.05)), .white.opacity(0.08)],
                                        startPoint: .top, endPoint: .bottom),
                         lineWidth: 0.75
                     )
