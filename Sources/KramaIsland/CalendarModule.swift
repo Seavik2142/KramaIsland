@@ -282,7 +282,8 @@ struct CalendarWorkspace: View {
     @State private var selectedDate = Calendar.current.startOfDay(for: Date())
     @State private var showsWeek = true
 
-    private let blue = Color(red: 0.08, green: 0.52, blue: 1.0)
+    @Environment(\.christmasAccent) private var christmasAccent
+    private var blue: Color { christmasAccent ?? Color(red: 0.08, green: 0.52, blue: 1.0) }
     private let weekdays = Array(Calendar.current.shortStandaloneWeekdaySymbols
         .rotated(startingAt: Calendar.current.firstWeekday - 1))
 

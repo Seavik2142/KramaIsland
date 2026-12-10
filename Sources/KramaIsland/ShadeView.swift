@@ -26,6 +26,7 @@ struct ShadeContent: View {
     @ObservedObject private var quickFiles = QuickFilesStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.christmasAccent) private var christmasAccent
     @Namespace private var navigationMotion
     @State private var now = Date()
     @State private var copied: String?
@@ -274,11 +275,11 @@ struct ShadeContent: View {
         } label: {
             Image(systemName: tabSymbol(tab))
                 .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? UI.info : UI.secondaryText)
+                .foregroundStyle(selected ? (christmasAccent ?? UI.info) : UI.secondaryText)
                 .frame(width: 30, height: 30)
                 .background {
                     if selected {
-                        Circle().fill(UI.info.opacity(0.15))
+                        Circle().fill((christmasAccent ?? UI.info).opacity(0.15))
                             .matchedGeometryEffect(id: "tab", in: navigationMotion)
                     }
                 }
