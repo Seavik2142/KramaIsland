@@ -2,7 +2,10 @@ import SwiftUI
 
 enum ChristmasPalette {
     static let silver = Color(white: 0.84)
-    static let pewter = Color(white: 0.48)
+    static let cranberry = Color(red: 0.84, green: 0.20, blue: 0.26)
+    static let pine = Color(red: 0.35, green: 0.64, blue: 0.49)
+    static let brass = Color(red: 0.92, green: 0.74, blue: 0.48)
+    static let burgundy = Color(red: 0.43, green: 0.09, blue: 0.17)
     static let lightSource = UnitPoint(x: 0.73, y: 0)
 }
 
@@ -141,7 +144,7 @@ struct ChristmasLetterpress: View {
             var stem = Path()
             stem.move(to: .zero)
             stem.addQuadCurve(to: CGPoint(x: 40, y: -7), control: CGPoint(x: 23, y: -1))
-            sprig.stroke(stem, with: .color(ChristmasPalette.silver.opacity(0.66)), lineWidth: 0.9)
+            sprig.stroke(stem, with: .color(ChristmasPalette.brass.opacity(0.66)), lineWidth: 0.9)
             for i in 1...8 {
                 let x = CGFloat(i) * 4
                 let base = -0.08 * x - 0.002 * x * x
@@ -152,12 +155,12 @@ struct ChristmasLetterpress: View {
                     needles.addQuadCurve(to: CGPoint(x: x + 6, y: base + side * length),
                                          control: CGPoint(x: x + 4.5, y: base + side * 2))
                 }
-                sprig.stroke(needles, with: .color(Color(white: 0.56)),
+                sprig.stroke(needles, with: .color(ChristmasPalette.pine),
                              style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
             }
             for p in [CGPoint(x: 3, y: -2), CGPoint(x: 7, y: -4), CGPoint(x: 7, y: 0)] {
                 sprig.fill(Path(ellipseIn: CGRect(x: p.x - 1.8, y: p.y - 1.8, width: 3.6, height: 3.6)),
-                           with: .color(ChristmasPalette.pewter))
+                           with: .color(ChristmasPalette.cranberry))
             }
 
             // A single glass bauble swings from the sprig, then comes to rest.
@@ -168,10 +171,10 @@ struct ChristmasLetterpress: View {
             var thread = Path()
             thread.move(to: .zero)
             thread.addLine(to: CGPoint(x: 0, y: 7))
-            bauble.stroke(thread, with: .color(ChristmasPalette.silver), lineWidth: 0.7)
+            bauble.stroke(thread, with: .color(ChristmasPalette.brass), lineWidth: 0.7)
             let globe = Path(ellipseIn: CGRect(x: -3.8, y: 7, width: 7.6, height: 7.6))
             bauble.fill(globe, with: .linearGradient(
-                Gradient(colors: [.white, ChristmasPalette.pewter, Color(white: 0.18)]),
+                Gradient(colors: [Color(red: 1, green: 0.62, blue: 0.54), ChristmasPalette.cranberry, ChristmasPalette.burgundy]),
                 startPoint: CGPoint(x: -3, y: 8), endPoint: CGPoint(x: 3, y: 14)))
             let glint = pow(sin(.pi * progress), 8)
             bauble.fill(Path(ellipseIn: CGRect(x: -2.2 + glint, y: 8.7, width: 1.6 + glint, height: 1.6)),
