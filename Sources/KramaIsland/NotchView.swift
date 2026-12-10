@@ -40,28 +40,42 @@ struct NotchView: View {
         // instead of stacking above it and pushing it down.
         let shape = IslandSurfaceShape(radius: layout.cornerRadius, shoulder: layout.shoulderRadius)
         let usesGlassSurface = (layout.mode == .shade || layout.mode == .launcher || layout.mode == .smartTiling || layout.mode == .expanded || layout.mode == .securityAlert)
+        let seasonal = settings.christmasThemeEnabled && layout.mode != .collapsed
+        let showsTrim = seasonal && [.shade, .expanded, .launcher, .hello].contains(layout.mode)
         return IslandSurfaceLayout(mode: layout.mode) {
             content(layout, g)
         }
         .frame(width: layout.bodyWidth(g))
         .padding(.horizontal, layout.shoulderRadius)
         .background {
-            if usesGlassSurface {
-                ZStack(alignment: .top) {
-                    IslandGlassBackdrop()
-                    Color.black.opacity(settings.translucentShade ? 0.64 : 0.84)
-                    // Keep the top notch strip pure black so it melts invisibly into the hardware bezel.
-                    LinearGradient(
-                        colors: [.black, .black.opacity(0.92), .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: g.notchHeight + 28)
+            ZStack {
+                if usesGlassSurface {
+                    ZStack(alignment: .top) {
+                        IslandGlassBackdrop()
+                        Color.black.opacity(settings.translucentShade ? 0.64 : 0.84)
+                        // Keep the top notch strip pure black so it melts invisibly into the hardware bezel.
+                        LinearGradient(
+                            colors: [.black, .black.opacity(0.92), .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: g.notchHeight + 28)
+                    }
+                } else {
+                    Color.black
                 }
-            } else {
-                Color.black
+                if seasonal {
+                    LinearGradient(colors: [ChristmasPalette.fir.opacity(0.68), .clear, ChristmasPalette.fir.opacity(0.34)],
+                                   startPoint: .bottomLeading, endPoint: .topTrailing)
+                }
+                if showsTrim {
+                    ChristmasTrim(notchWidth: g.hasNotch ? g.notchWidth : 0, notchHeight: g.notchHeight)
+                        .id(layout.mode)
+                        .padding(.horizontal, layout.shoulderRadius)
+                }
             }
         }
+        .environment(\.christmasAccent, seasonal ? ChristmasPalette.gold : nil)
         .clipShape(shape)
         .overlay {
             if layout.mode == .securityAlert, let alert = state.securityAlert {
@@ -75,7 +89,7 @@ struct NotchView: View {
             } else if layout.mode != .collapsed && layout.mode != .compact {
                 IslandSurfaceBorderShape(radius: layout.cornerRadius, shoulder: layout.shoulderRadius)
                     .stroke(
-                        LinearGradient(colors: [.white.opacity(usesGlassSurface ? 0.16 : 0.05), .white.opacity(0.08)],
+                        LinearGradient(colors: [(seasonal ? ChristmasPalette.gold : Color.white).opacity(seasonal ? 0.32 : (usesGlassSurface ? 0.16 : 0.05)), .white.opacity(0.08)],
                                        startPoint: .top, endPoint: .bottom),
                         lineWidth: 0.75
                     )

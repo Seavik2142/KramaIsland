@@ -67,6 +67,7 @@ final class AppSettings: ObservableObject {
     @Pref("hoverDelay", 0.03) var hoverDelay: Double
     @Pref("haptics", true) var haptics: Bool
     @Pref("sounds", false) var sounds: Bool
+    @Pref("christmasThemeEnabled", true) var christmasThemeEnabled: Bool
     @Pref("accentHex", "#FFFFFF") var accentHex: String
     @Pref("translucentShade", true) var translucentShade: Bool
     @Pref("islandShadow", true) var islandShadow: Bool                     // a window's shadow under the open island
