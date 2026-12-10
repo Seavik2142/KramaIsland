@@ -1,9 +1,9 @@
 import SwiftUI
 
 enum ChristmasPalette {
-    static let gold = Color(red: 0.94, green: 0.79, blue: 0.55)
-    static let fir = Color(red: 0.08, green: 0.24, blue: 0.18)
-    static let berry = Color(red: 0.84, green: 0.34, blue: 0.38)
+    static let silver = Color(white: 0.84)
+    static let pewter = Color(white: 0.48)
+    static let lightSource = UnitPoint(x: 0.73, y: 0)
 }
 
 private struct ChristmasAccentKey: EnvironmentKey {
@@ -98,7 +98,11 @@ private struct Snowfall: View {
                 let track = flake.lane * width + drift
                 let x = track - floor(track / width) * width - 8
                 let fade = min(1, phase * 20, (1 - phase) * 16)
-                let ink = Color.white.opacity((0.21 + 0.54 * flake.depth) * fade)
+                // A pool of light falls from the upper right. A flake brightens as it crosses it.
+                let dx = (x / max(size.width, 1) - ChristmasPalette.lightSource.x) * 2.5
+                let dy = y / height
+                let light = max(0, 1 - dx * dx - dy * dy)
+                let ink = Color.white.opacity((0.14 + 0.48 * flake.depth + 0.35 * light * light) * fade)
 
                 if flake.depth > 0.76 {
                     let radius = 3.1 + 2.2 * flake.breeze
@@ -137,7 +141,7 @@ struct ChristmasLetterpress: View {
             var stem = Path()
             stem.move(to: .zero)
             stem.addQuadCurve(to: CGPoint(x: 40, y: -7), control: CGPoint(x: 23, y: -1))
-            sprig.stroke(stem, with: .color(ChristmasPalette.gold.opacity(0.66)), lineWidth: 0.9)
+            sprig.stroke(stem, with: .color(ChristmasPalette.silver.opacity(0.66)), lineWidth: 0.9)
             for i in 1...8 {
                 let x = CGFloat(i) * 4
                 let base = -0.08 * x - 0.002 * x * x
@@ -148,12 +152,12 @@ struct ChristmasLetterpress: View {
                     needles.addQuadCurve(to: CGPoint(x: x + 6, y: base + side * length),
                                          control: CGPoint(x: x + 4.5, y: base + side * 2))
                 }
-                sprig.stroke(needles, with: .color(Color(red: 0.46, green: 0.72, blue: 0.55)),
+                sprig.stroke(needles, with: .color(Color(white: 0.56)),
                              style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
             }
             for p in [CGPoint(x: 3, y: -2), CGPoint(x: 7, y: -4), CGPoint(x: 7, y: 0)] {
                 sprig.fill(Path(ellipseIn: CGRect(x: p.x - 1.8, y: p.y - 1.8, width: 3.6, height: 3.6)),
-                           with: .color(ChristmasPalette.berry))
+                           with: .color(ChristmasPalette.pewter))
             }
 
             // A single glass bauble swings from the sprig, then comes to rest.
@@ -164,10 +168,10 @@ struct ChristmasLetterpress: View {
             var thread = Path()
             thread.move(to: .zero)
             thread.addLine(to: CGPoint(x: 0, y: 7))
-            bauble.stroke(thread, with: .color(ChristmasPalette.gold), lineWidth: 0.7)
+            bauble.stroke(thread, with: .color(ChristmasPalette.silver), lineWidth: 0.7)
             let globe = Path(ellipseIn: CGRect(x: -3.8, y: 7, width: 7.6, height: 7.6))
             bauble.fill(globe, with: .linearGradient(
-                Gradient(colors: [Color(red: 0.98, green: 0.58, blue: 0.53), ChristmasPalette.berry, Color(red: 0.44, green: 0.09, blue: 0.14)]),
+                Gradient(colors: [.white, ChristmasPalette.pewter, Color(white: 0.18)]),
                 startPoint: CGPoint(x: -3, y: 8), endPoint: CGPoint(x: 3, y: 14)))
             let glint = pow(sin(.pi * progress), 8)
             bauble.fill(Path(ellipseIn: CGRect(x: -2.2 + glint, y: 8.7, width: 1.6 + glint, height: 1.6)),

@@ -453,9 +453,9 @@ struct SettingsView: View {
     private var appearanceAndFeelSection: some View {
         SettingSection("Appearance & Feel") {
             SettingToggleRow(
-                symbol: "snowflake", tint: .green,
+                symbol: "snowflake", tint: ChristmasPalette.silver,
                 title: "Christmas theme",
-                subtitle: "A snowy evergreen island with Santa and his flying sleigh",
+                subtitle: "White snow drifts through a pool of light on a black island",
                 isOn: $settings.christmasThemeEnabled
             )
             SettingDivider()

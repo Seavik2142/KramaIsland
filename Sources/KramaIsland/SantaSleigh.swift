@@ -33,14 +33,14 @@ struct SantaSleigh: View {
             var reins = Path()
             reins.move(to: CGPoint(x: 25, y: 16))
             reins.addQuadCurve(to: CGPoint(x: 65, y: 12 + lift), control: CGPoint(x: 45, y: 24 - lift))
-            ink.stroke(reins, with: .color(ChristmasPalette.gold.opacity(0.88)), lineWidth: 0.65)
+            ink.stroke(reins, with: .color(ChristmasPalette.silver.opacity(0.88)), lineWidth: 0.65)
         }
     }
 
     private func drawSleigh(in ctx: GraphicsContext) {
-        let red = Color(red: 0.79, green: 0.19, blue: 0.21)
-        let ivory = Color(red: 1, green: 0.96, blue: 0.86)
-        let gold = ChristmasPalette.gold
+        let fabric = Color(white: 0.51)
+        let ivory = Color(white: 0.97)
+        let silver = ChristmasPalette.silver
         let rounded = StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
 
         // Runner, supports and the gift sack sit behind Santa and the lacquered body.
@@ -52,18 +52,18 @@ struct SantaSleigh: View {
         runner.addLine(to: CGPoint(x: 11, y: 26))
         runner.move(to: CGPoint(x: 25, y: 22))
         runner.addLine(to: CGPoint(x: 27, y: 26))
-        ctx.stroke(runner, with: .color(gold), style: rounded)
-        ctx.fill(Path(ellipseIn: CGRect(x: 4, y: 10, width: 11, height: 11)), with: .color(Color(red: 0.32, green: 0.56, blue: 0.41)))
-        ctx.fill(Path(ellipseIn: CGRect(x: 7, y: 8, width: 4, height: 3)), with: .color(gold))
-        ctx.fill(Path(ellipseIn: CGRect(x: 13, y: 11, width: 12, height: 12)), with: .color(red))
-        ctx.fill(Path(ellipseIn: CGRect(x: 16, y: 5, width: 8, height: 8)), with: .color(Color(red: 0.99, green: 0.76, blue: 0.59)))
+        ctx.stroke(runner, with: .color(silver), style: rounded)
+        ctx.fill(Path(ellipseIn: CGRect(x: 4, y: 10, width: 11, height: 11)), with: .color(Color(white: 0.50)))
+        ctx.fill(Path(ellipseIn: CGRect(x: 7, y: 8, width: 4, height: 3)), with: .color(silver))
+        ctx.fill(Path(ellipseIn: CGRect(x: 13, y: 11, width: 12, height: 12)), with: .color(fabric))
+        ctx.fill(Path(ellipseIn: CGRect(x: 16, y: 5, width: 8, height: 8)), with: .color(Color(white: 0.80)))
         var hat = Path()
         hat.move(to: CGPoint(x: 11, y: 7))
         hat.addQuadCurve(to: CGPoint(x: 23, y: 6), control: CGPoint(x: 18, y: -5))
         hat.addLine(to: CGPoint(x: 16, y: 6))
         hat.addLine(to: CGPoint(x: 11, y: 8))
         hat.closeSubpath()
-        ctx.fill(hat, with: .color(red))
+        ctx.fill(hat, with: .color(fabric))
         ctx.fill(Path(ellipseIn: CGRect(x: 9.5, y: 6, width: 3.3, height: 3.3)), with: .color(ivory))
         ctx.fill(Path(roundedRect: CGRect(x: 15, y: 5, width: 9, height: 2.4), cornerRadius: 1), with: .color(ivory))
         var beard = Path()
@@ -82,13 +82,13 @@ struct SantaSleigh: View {
         body.addQuadCurve(to: CGPoint(x: 27, y: 23), control: CGPoint(x: 34, y: 21))
         body.addQuadCurve(to: CGPoint(x: 6, y: 22), control: CGPoint(x: 14, y: 24))
         body.closeSubpath()
-        ctx.fill(body, with: .linearGradient(Gradient(colors: [red, Color(red: 0.52, green: 0.10, blue: 0.16)]),
+        ctx.fill(body, with: .linearGradient(Gradient(colors: [fabric, Color(white: 0.23)]),
                                              startPoint: CGPoint(x: 0, y: 16), endPoint: CGPoint(x: 0, y: 24)))
-        ctx.stroke(body.trimmedPath(from: 0, to: 0.43), with: .color(gold), style: rounded)
+        ctx.stroke(body.trimmedPath(from: 0, to: 0.43), with: .color(silver), style: rounded)
     }
 
     private func drawReindeer(in ctx: GraphicsContext, stride: Double) {
-        let coat = Color(red: 0.83, green: 0.60, blue: 0.39)
+        let coat = Color(white: 0.63)
         let leg = StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round)
         for index in 0..<4 {
             let front = index >= 2
@@ -100,7 +100,7 @@ struct SantaSleigh: View {
             limb.move(to: CGPoint(x: hip, y: 15))
             limb.addLine(to: knee)
             limb.addLine(to: CGPoint(x: knee.x - 2 + step * 3.3, y: 22 - step * 1.6))
-            ctx.stroke(limb, with: .color(far ? Color(red: 0.50, green: 0.34, blue: 0.26) : coat), style: leg)
+            ctx.stroke(limb, with: .color(far ? Color(white: 0.37) : coat), style: leg)
         }
         var silhouette = Path()
         silhouette.move(to: CGPoint(x: 50, y: 13))
@@ -122,7 +122,7 @@ struct SantaSleigh: View {
         antlers.addLine(to: CGPoint(x: 66, y: 0.5))
         antlers.move(to: CGPoint(x: 68, y: 5))
         antlers.addLine(to: CGPoint(x: 70, y: 1.5))
-        ctx.stroke(antlers, with: .color(ChristmasPalette.gold), style: StrokeStyle(lineWidth: 1, lineCap: .round))
-        ctx.fill(Path(ellipseIn: CGRect(x: 73.3, y: 7.6, width: 2.7, height: 2.7)), with: .color(ChristmasPalette.berry))
+        ctx.stroke(antlers, with: .color(ChristmasPalette.silver), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+        ctx.fill(Path(ellipseIn: CGRect(x: 73.3, y: 7.6, width: 2.7, height: 2.7)), with: .color(ChristmasPalette.pewter))
     }
 }
