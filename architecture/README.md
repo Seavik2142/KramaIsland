@@ -6,6 +6,7 @@ KramaIsland runs as a macOS accessory app. One shared `IslandState` coordinates 
 | --- | --- |
 | Startup, screen selection, or how an event reaches the island | [Runtime and display ownership](runtime.md) |
 | A feature, animation, preference, or macOS integration | [Feature and source map](source-map.md) |
+| What Face Scan records and how its history compares with DynamicNotch | [Face Scan audit](face-scan-audit.md) |
 
 ## Build boundaries
 
