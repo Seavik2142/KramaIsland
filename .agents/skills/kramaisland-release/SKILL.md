@@ -26,9 +26,9 @@ open /Applications/KramaIsland.app
 1. Update `docs/index.html` (eyebrow & `#release-notes-list`) and draft structured bullet release notes (`- **Title** — description`) so both the in-app Update Alert and landing page parse highlights cleanly.
 2. Bump versions in `scripts/make-dmg.sh`, `README.md`, and `docs/index.html`, run `scripts/make-dmg.sh <version>`, and update the static DMG MB fallback in `docs/index.html`.
 3. Follow the global PR workflow: push changes on `release/v<version>`, open and merge the PR into `main`, then pull `main`.
-4. Create the GitHub Release marked **Latest** with `dist/KramaIsland.dmg` attached:
+4. Run `scripts/sign-release-tag.sh "v<version>" <merged-app-commit>` from the app checkout. Use a Git signing key registered with GitHub. After GitHub verifies the tag, create the GitHub Release marked **Latest** with `dist/KramaIsland.dmg` attached:
    ```bash
-   gh release create "v<version>" dist/KramaIsland.dmg \
+   gh release create "v<version>" --verify-tag dist/KramaIsland.dmg \
      --title "KramaIsland v<version>" \
      --notes-file <notes-file> \
      --latest
@@ -44,8 +44,9 @@ Steps:
 1. Update `src/data/kramaData.ts` (`APP_META` version/date/dmgSize, prepend `CHANGELOG_ENTRIES`, update architecture/preview code tabs if needed) and `src/App.tsx` (`heroTaglines`).
 2. Verify build: `npm run build` (`tsc -b && vite build`).
 3. Push via feature branch + Pull Request to `DMD-Horror/UI-UX_repo`, merge to `main`, and grab the merged `main` commit SHA.
-4. **Trigger Vercel production deploy explicitly** (GitHub Org repos do not auto-deploy on Vercel Hobby): call the `vercel-plugin_vercel` MCP tool `create_deployment` with `project: "prj_aqyEjGSnTV68qcDEbmWqxiMukM07"`, `teamId: "team_h23Lg6YOf40RRJlxF6JRJMUY"`, `target: "production"`, `forceNew: "1"`, and `gitSource` (`type: "github"`, `org: "DMD-Horror"`, `repo: "UI-UX_repo"`, `ref: "main"`, `sha: "<merged-sha>"`).
-5. Poll `get_deployment` until `state == "READY"` and verify `https://kramaisland-landing.vercel.app/` serves the new Vite asset bundle.
+4. For a matching website release, run the app repository’s `scripts/sign-release-tag.sh "v<version>" <merged-website-commit>` from the landing checkout. Use `gh release create --verify-tag` for the verified tag.
+5. **Trigger Vercel production deploy explicitly** (GitHub Org repos do not auto-deploy on Vercel Hobby): call the `vercel-plugin_vercel` MCP tool `create_deployment` with `project: "prj_aqyEjGSnTV68qcDEbmWqxiMukM07"`, `teamId: "team_h23Lg6YOf40RRJlxF6JRJMUY"`, `target: "production"`, `forceNew: "1"`, and `gitSource` (`type: "github"`, `org: "DMD-Horror"`, `repo: "UI-UX_repo"`, `ref: "main"`, `sha: "<merged-sha>"`).
+6. Poll `get_deployment` until `state == "READY"` and verify `https://kramaisland-landing.vercel.app/` serves the new Vite asset bundle.
 
 ## 4. Hard-Won Technical Guardrails
 - **SwiftUI animations in `NSHostingView` panels:** Never reset `@State` to `0` and immediately call `withAnimation { state = 1 }` synchronously inside `.onAppear` (SwiftUI coalesces frame 0), and do not rely on `withAnimation` to interpolate `LinearGradient` stop locations. Drive smooth 120 Hz animations with `TimelineView(.animation)` + `Canvas` using a shared `Date` start timestamp from `IslandState`.

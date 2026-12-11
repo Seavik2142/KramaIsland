@@ -51,13 +51,14 @@ if gh release view "$TAG" >/dev/null 2>&1; then
   gh release upload "$TAG" dist/KramaIsland.dmg --clobber
   gh release edit "$TAG" --latest --title "KramaIsland $TAG"
 else
+  scripts/sign-release-tag.sh "$TAG" "$(git rev-parse main)"
   if [[ -n "$NOTES_FILE" && -f "$NOTES_FILE" ]]; then
-    gh release create "$TAG" dist/KramaIsland.dmg \
+    gh release create "$TAG" --verify-tag dist/KramaIsland.dmg \
       --title "KramaIsland $TAG" \
       --notes-file "$NOTES_FILE" \
       --latest
   else
-    gh release create "$TAG" dist/KramaIsland.dmg \
+    gh release create "$TAG" --verify-tag dist/KramaIsland.dmg \
       --title "KramaIsland $TAG" \
       --generate-notes \
       --latest
