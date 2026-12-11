@@ -115,6 +115,9 @@ To publish a new release so every user automatically receives an update alert:
 scripts/release.sh 1.6.20      # builds, signs, pushes, and publishes GitHub Release with DMG
 ```
 
+For a new version, use a Git signing key registered with the publishing account on GitHub. After merging each repository’s release commit, run the app repository’s `scripts/sign-release-tag.sh vX.Y.Z <merge-commit>` from that checkout. The helper accepts a tag once GitHub verifies its signature and target. Use `gh release create --verify-tag` when publishing manually.
+
+
 > **Tip:** To regenerate the app icon assets from `Resources/AppIcon-artwork.jpg`:
 > ```bash
 > swift scripts/icon.swift dist/AppIcon.iconset && iconutil -c icns dist/AppIcon.iconset -o Resources/AppIcon.icns

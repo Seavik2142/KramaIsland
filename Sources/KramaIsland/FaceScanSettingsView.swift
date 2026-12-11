@@ -19,6 +19,7 @@ struct FaceScanSettingsView: View {
             recentActivitySection
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: engine.isEnrolling)
+        .onAppear { if !engine.isEnrolled { engine.loadProfile() } }
         .onDisappear {
             if engine.isEnrolling { engine.cancelEnrollment() }
             MouseSoundController.shared.clearPreviewHover()
@@ -166,7 +167,7 @@ struct FaceScanSettingsView: View {
 
                     Spacer(minLength: 4)
 
-                    if engine.isEnrolled {
+                    if engine.isEnrolled || engine.hasLegacyProfile {
                         Button("Reset") {
                             engine.resetEnrolledFaceWithPasswordVerification()
                         }
@@ -202,18 +203,18 @@ struct FaceScanSettingsView: View {
     }
 
     private var ownerCaptionText: String {
+        if !engine.profileStorageNotice.isEmpty { return engine.profileStorageNotice }
         if !engine.enrollStatusText.isEmpty {
             return engine.enrollStatusText
         }
         if engine.isEnrolled {
-            let store = engine.storedInKeychain ? "Keychain encrypted" : "On-device"
-            return "\(engine.ownerDisplayName) · \(engine.enrolledSampleCount) angles · \(store) · MacBook password protected"
+            return "\(engine.ownerDisplayName) · \(engine.enrolledSampleCount) angles · Protected by macOS Keychain"
         }
         return "Verify your MacBook password to enroll \(engine.ownerDisplayName) for sleep, lid-open, and wake Face Scan."
     }
 
     private var ownerCaptionColor: Color {
-        if engine.cameraPermissionDenied { return .orange }
+        if !engine.profileStorageNotice.isEmpty || engine.cameraPermissionDenied { return .orange }
         if !engine.enrollStatusText.isEmpty, engine.isEnrolled { return emerald }
         return .secondary
     }
@@ -382,7 +383,7 @@ struct FaceScanSettingsView: View {
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
 
-                Text("\(doneCount) of 8 angles captured · Encrypted in macOS Keychain")
+                Text("\(doneCount) of 8 angles captured · Saving after capture")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()

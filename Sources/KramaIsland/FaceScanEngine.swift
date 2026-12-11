@@ -336,49 +336,6 @@ private final class StoredFaceProfile: NSObject, NSSecureCoding {
     }
 }
 
-private enum FaceKeychainStore {
-    private static let service = "com.kramaisland.facescan.biometrics"
-    private static let account = "primary-owner"
-
-    static func save(_ data: Data) -> Bool {
-        let baseQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(baseQuery as CFDictionary)
-        var add = baseQuery
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        add[kSecAttrLabel as String] = "KramaIsland Face Scan Biometrics"
-        let status = SecItemAdd(add as CFDictionary, nil)
-        return status == errSecSuccess
-    }
-
-    static func load() -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        return result as? Data
-    }
-
-    static func delete() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
-    }
-}
-
 // MARK: - MacBook Biometric Security Engine
 
 /// Enterprise-grade on-device MacBook Face Security engine:
@@ -405,7 +362,8 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     // Enrollment state
     @Published private(set) var isEnrolled = false
-    @Published private(set) var storedInKeychain = false
+    @Published private(set) var profileStorageNotice = ""
+    @Published private(set) var hasLegacyProfile = false
     @Published private(set) var enrolledDate: Date?
     @Published private(set) var enrolledSampleCount = 0
     @Published private(set) var isEnrolling = false
@@ -831,6 +789,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         guard !Self.isSystemScreenLockedNow() else { return }
         stopLockReleaseWatcher()
         isScreenLocked = false
+        if !isEnrolled { loadProfile() }
         let now = CACurrentMediaTime()
         awayLastPresenceAt = now
         awayMissingSince = nil
@@ -1354,7 +1313,6 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     func resetEnrolledFaceWithPasswordVerification() {
         verifyMacBookPassword(reason: "erase your enrolled Face Scan biometrics from Keychain") { [weak self] ok, _ in
             guard let self, ok else { return }
-            self.appendAudit(outcome: .touchID, reason: "Password Check", detail: "Erased enrolled Face Scan biometrics")
             self.resetEnrolledFace()
         }
     }
@@ -1433,7 +1391,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         Feedback.tap()
     }
 
-    func startEnrollment() {
+    private func startEnrollment() {
         let runOnMain = { [weak self] in
             guard let self else { return }
             self.cancelScanOnMain()
@@ -1486,17 +1444,25 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
         if Thread.isMainThread { runOnMain() } else { DispatchQueue.main.async(execute: runOnMain) }
     }
 
-    func resetEnrolledFace() {
-        biometricQueue.async { [weak self] in
-            self?.enrolledProfile = nil
-            FaceKeychainStore.delete()
-            try? FileManager.default.removeItem(at: Self.legacyStorageURL)
-            DispatchQueue.main.async {
-                self?.isEnrolled = false
-                self?.storedInKeychain = false
-                self?.enrolledDate = nil
-                self?.enrolledSampleCount = 0
-                self?.isPrivacyUnlocked = false
+    private func resetEnrolledFace() {
+        cancelEnrollment()
+        cancelScanOnMain()
+        biometricQueue.async {
+            do {
+                try Self.removeLegacyFile()
+                try FaceProfileKeychain.owner.delete()
+                self.enrolledProfile = nil
+                DispatchQueue.main.async {
+                    self.isEnrolled = false
+                    self.enrolledDate = nil
+                    self.enrolledSampleCount = 0
+                    self.isPrivacyUnlocked = false
+                    self.hasLegacyProfile = false
+                    self.profileStorageNotice = ""
+                    self.appendAudit(outcome: .touchID, reason: "Password Check", detail: "Erased Face Scan profile")
+                }
+            } catch {
+                DispatchQueue.main.async { self.profileStorageNotice = "Could not finish erasing the profile. Check Keychain access and retry." }
             }
         }
     }
@@ -1520,6 +1486,15 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     private func beginCameraScan(reason: FaceScanReason, resetWakeRetries: Bool = true) {
         let now = Date()
+        guard isEnrolled else {
+            phase = .notRecognized(detail: "Face Scan profile unavailable", lockingMac: false)
+            phaseStartedAt = now
+            isPrivacyUnlocked = false
+            showTouchIDFallback = AppSettings.shared.faceScanTouchIDFallback
+            onScanStateChanged?(true)
+            scheduleDismiss(after: 4)
+            return
+        }
         let attempt = max(1, scanAttempt)
         let isWakeFlow = (reason == .unlockShield || reason == .wakeUnlock)
         if resetWakeRetries {
@@ -1987,7 +1962,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                     self.phase = .scanning(statusText: "Checking Liveness…")
                 } else {
                     self.scanProgress = max(self.scanProgress, 0.72)
-                    self.phase = .scanning(statusText: self.isEnrolled ? "Verifying Owner…" : "Face Verified")
+                    self.phase = .scanning(statusText: "Verifying Owner…")
                 }
             }
         }
@@ -2056,7 +2031,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                             case .unlockPrivacy, .unlockShield: detail = "Unlocked"
                             case .wakeUnlock, .manual:          detail = "Owner Verified"
                             }
-                            self.finishScanVerified(detail: detail, confidence: confidencePct, reason: reason)
+                            self.finishScanVerified(detail: detail, confidence: confidencePct, reason: reason, generation: scanGen)
                         }
                     } else {
                         self.matchStreak = 0
@@ -2067,18 +2042,6 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
                             self.stopSessionOnCaptureQueue()
                             self.finishScanNotRecognized(reason: reason)
                         }
-                    }
-                }
-            } else {
-                // Un-enrolled live face detection mode
-                self.captureQueue.async { [weak self] in
-                    guard let self, self.currentSessionGeneration() == scanGen else { return }
-                    self.matchStreak += 1
-                    DispatchQueue.main.async { self.scanProgress = min(0.95, 0.55 + Double(self.matchStreak) * 0.18) }
-                    if self.matchStreak >= 2 {
-                        self.stopSessionOnCaptureQueue()
-                        let detail = reason == .unlockShield || reason == .unlockPrivacy ? "Unlocked" : "Face Verified"
-                        self.finishScanVerified(detail: detail, confidence: nil, reason: reason)
                     }
                 }
             }
@@ -2290,6 +2253,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
     private func finalizeEnrollmentOnBiometricQueue(runID: UInt64) {
         guard currentEnrollRunID() == runID, !enrollFinalizing else { return }
         enrollFinalizing = true
+        defer { enrollCaptures.removeAll(); enrollGeometries.removeAll() }
         guard !enrollCaptures.isEmpty else {
             DispatchQueue.main.async {
                 guard self.currentEnrollRunID() == runID else { return }
@@ -2306,10 +2270,28 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             geometryVectors: enrollGeometries,
             enrolledAt: Date()
         )
+        do {
+            let data = try NSKeyedArchiver.archivedData(withRootObject: profile, requiringSecureCoding: true)
+            try FaceProfileKeychain.owner.save(data)
+        } catch {
+            DispatchQueue.main.async {
+                guard self.currentEnrollRunID() == runID else { return }
+                self.cancelEnrollment()
+                self.profileStorageNotice = "Enrollment could not be saved. Unlock your login keychain and try again."
+            }
+            return
+        }
         enrolledProfile = profile
-        let inKeychain = saveProfile(profile)
+        let cleanupFailed: Bool
+        do { try Self.removeLegacyFile(); cleanupFailed = false }
+        catch { cleanupFailed = true }
 
         DispatchQueue.main.async {
+            self.isEnrolled = true
+            self.hasLegacyProfile = cleanupFailed
+            self.profileStorageNotice = cleanupFailed ? "Profile saved. A legacy file could not be removed." : ""
+            self.enrolledDate = profile.enrolledAt
+            self.enrolledSampleCount = profile.observations.count
             guard self.currentEnrollRunID() == runID else { return }
             self.activeTimeoutWork?.cancel()
             self.activeTimeoutWork = nil
@@ -2322,15 +2304,9 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             self.enrollSuggestedSector = nil
             self.enrollPreviewSession = nil
             self.activeCameraName = ""
-            self.isEnrolled = true
-            self.storedInKeychain = inKeychain
-            self.enrolledDate = profile.enrolledAt
-            self.enrolledSampleCount = profile.observations.count
             self.isPrivacyUnlocked = true
             let ownerName = self.ownerDisplayName
-            self.enrollStatusText = inKeychain
-                ? "\(ownerName) enrolled & encrypted in macOS Keychain (\(profile.observations.count) angles)"
-                : "\(ownerName) enrolled on-device (\(profile.observations.count) angles)"
+            self.enrollStatusText = "\(ownerName) enrolled · \(profile.observations.count) angles protected in Keychain"
             FaceScanSound.shared.play(.verified)
             if AppSettings.shared.haptics {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
@@ -2340,9 +2316,9 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     // MARK: - Scan Completion Helpers
 
-    private func finishScanVerified(detail: String, confidence: Int?, reason: FaceScanReason) {
+    private func finishScanVerified(detail: String, confidence: Int, reason: FaceScanReason, generation: UInt64) {
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.isEnrolled, self.currentSessionGeneration() == generation else { return }
             self.retryScanWork?.cancel()
             self.retryScanWork = nil
             self.activeTimeoutWork?.cancel()
@@ -2356,7 +2332,7 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
             self.dismissPrivacyShield()
             self.phaseStartedAt = Date()
             self.phase = .verified(detail: detail, confidence: confidence)
-            let logDetail = confidence.map { "\($0)% biometric match" } ?? "Live face verified"
+            let logDetail = "\(confidence)% biometric match"
             self.appendAudit(outcome: .verified, reason: reason.label, detail: logDetail)
             FaceScanSound.shared.play(.verified)
             if AppSettings.shared.haptics {
@@ -2701,57 +2677,41 @@ final class FaceScanEngine: NSObject, ObservableObject, AVCaptureVideoDataOutput
 
     // MARK: - Keychain Persistence & Audit Log
 
-    @discardableResult
-    private func saveProfile(_ profile: StoredFaceProfile) -> Bool {
-        guard let data = try? NSKeyedArchiver.archivedData(withRootObject: profile, requiringSecureCoding: true) else {
-            return false
+    private static func removeLegacyFile() throws {
+        // Unlink only this file, never recursively remove a directory at this path.
+        if unlink(legacyStorageURL.path) != 0 && errno != ENOENT {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        if FaceKeychainStore.save(data) {
-            try? FileManager.default.removeItem(at: Self.legacyStorageURL)
-            return true
-        }
-        // Fallback strictly with 0600 permissions if Keychain is unavailable
-        let url = Self.legacyStorageURL
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        return false
     }
 
-    private func loadProfile() {
-        // Load asynchronously off the main thread so a macOS Keychain ACL prompt or slow securityd
-        // response during startup can NEVER freeze the app or block Dynamic Island panels from appearing.
-        let legacyURL = Self.legacyStorageURL
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            if let data = FaceKeychainStore.load(),
-               let profile = try? NSKeyedUnarchiver.unarchivedObject(ofClass: StoredFaceProfile.self, from: data) {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.enrolledProfile == nil else { return }
+    func loadProfile() {
+        biometricQueue.async {
+            let legacy = FileManager.default.fileExists(atPath: Self.legacyStorageURL.path)
+            var notice = ""
+            do {
+                if let data = try FaceProfileKeychain.owner.load() {
+                    guard let profile = try NSKeyedUnarchiver.unarchivedObject(ofClass: StoredFaceProfile.self, from: data)
+                    else { throw CocoaError(.coderReadCorrupt) }
                     self.enrolledProfile = profile
-                    self.isEnrolled = true
-                    self.storedInKeychain = true
-                    self.enrolledDate = profile.enrolledAt
-                    self.enrolledSampleCount = profile.observations.count
-                    self.syncAwayGuard()
+                    if legacy { notice = "An older file copy exists. Re-enroll or reset Face Scan to remove it." }
+                } else {
+                    self.enrolledProfile = nil
+                    if legacy { notice = "A legacy file-only profile was found. Verify your password and re-enroll, or reset it." }
                 }
-                return
+            } catch {
+                self.enrolledProfile = nil
+                notice = "Face Scan could not read the Keychain profile. Unlock your login keychain and retry."
             }
-            // Auto-migrate any legacy disk file into macOS Keychain cleanly
-            if let data = try? Data(contentsOf: legacyURL),
-               let profile = try? NSKeyedUnarchiver.unarchivedObject(ofClass: StoredFaceProfile.self, from: data) {
-                let migrated = FaceKeychainStore.save(data)
-                if migrated {
-                    try? FileManager.default.removeItem(at: legacyURL)
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.enrolledProfile == nil else { return }
-                    self.enrolledProfile = profile
-                    self.isEnrolled = true
-                    self.storedInKeychain = migrated
-                    self.enrolledDate = profile.enrolledAt
-                    self.enrolledSampleCount = profile.observations.count
-                    self.syncAwayGuard()
-                }
+            let profile = self.enrolledProfile
+            let storageMessage = notice
+            DispatchQueue.main.async {
+                self.isEnrolled = profile != nil
+                self.enrolledDate = profile?.enrolledAt
+                self.enrolledSampleCount = profile?.observations.count ?? 0
+                self.hasLegacyProfile = legacy
+                self.profileStorageNotice = storageMessage
+                if profile == nil { self.isPrivacyUnlocked = false }
+                self.syncAwayGuard()
             }
         }
     }
